@@ -679,6 +679,26 @@ export class JobProcessor {
 			try {
 				log.extend('runOrRetry')('[%s:%s] processing job', job.attrs.name, job.attrs._id);
 
+				// The job may have waited in the local queue for most of its lock lifetime. Refresh the
+				// lock before starting, but only if it is still ours: if another worker re-locked the
+				// job after it expired, that worker runs it and we must not.
+				if (!(await job.renewLockBeforeRun())) {
+					log.extend('runOrRetry')(
+						'[%s:%s] lock was taken over by another worker before start, skipping',
+						job.attrs.name,
+						job.attrs._id
+					);
+					this.agenda.logJobEvent({
+						level: 'warn',
+						event: 'expired',
+						jobId: job.attrs._id?.toString(),
+						jobName: job.attrs.name,
+						message: 'lock was taken over by another worker before the job started; skipped'
+					});
+					setImmediate(() => this.jobProcessing());
+					return;
+				}
+
 				// check if the job is still alive
 				const checkIfJobIsStillAlive = async () => {
 					// check every "this.agenda.definitions[job.attrs.name].lockLifetime / 2"" (or at mininum every processEvery)

@@ -91,6 +91,22 @@ export interface JobRepository {
 	): Promise<JobParameters | undefined>;
 
 	/**
+	 * Compare-and-set refresh of a job's lock: set lockedAt to `newLockedAt` only if the stored
+	 * lockedAt still equals `expectedLockedAt`. Called right before a locked job starts, so the
+	 * lock lifetime counts from the start of the run.
+	 * @returns true if the lock was refreshed, false if another worker re-locked (or unlocked) the job
+	 *
+	 * Optional for backward compatibility: without it, agenda refreshes lockedAt with a plain
+	 * saveJobState, which does not detect a concurrent re-lock.
+	 */
+	renewLock?(
+		job: JobParameters,
+		expectedLockedAt: Date,
+		newLockedAt: Date,
+		options: JobRepositoryOptions | undefined
+	): Promise<boolean>;
+
+	/**
 	 * Unlock a single job
 	 */
 	unlockJob(job: JobParameters): Promise<void>;

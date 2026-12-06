@@ -610,6 +610,25 @@ export class PostgresJobRepository implements JobRepository {
 		return this.rowToJob(result.rows[0]);
 	}
 
+	async renewLock(
+		job: JobParameters,
+		expectedLockedAt: Date,
+		newLockedAt: Date,
+		options: JobRepositoryOptions | undefined
+	): Promise<boolean> {
+		if (!job._id) {
+			return false;
+		}
+		const result = await this.pool.query(
+			`UPDATE "${this.tableName}"
+			 SET locked_at = $3,
+				 last_modified_by = $4
+			 WHERE id = $1 AND date_trunc('milliseconds', locked_at) = $2::timestamptz`,
+			[job._id.toString(), expectedLockedAt, newLockedAt, options?.lastModifiedBy || null]
+		);
+		return result.rowCount === 1;
+	}
+
 	async saveJobState(
 		job: JobParameters,
 		options: JobRepositoryOptions | undefined

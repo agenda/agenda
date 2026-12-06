@@ -98,6 +98,15 @@ class InMemoryRepository implements JobRepository {
 		return { ...existing };
 	}
 
+	async renewLock(job: JobParameters, expectedLockedAt: Date, newLockedAt: Date) {
+		const existing = job._id ? this.store.get(job._id.toString()) : undefined;
+		if (!existing || existing.lockedAt?.getTime() !== expectedLockedAt.getTime()) {
+			return false;
+		}
+		existing.lockedAt = newLockedAt;
+		return true;
+	}
+
 	async unlockJob(job: JobParameters) {
 		if (!job._id) {
 			return;
@@ -207,5 +216,75 @@ describe('JobProcessor stale lock on a future-dated job', () => {
 
 		expect(ranAt).toBeGreaterThan(0);
 		expect(ranAt - (start + dueIn)).toBeLessThan(1000);
+	}, 20000);
+});
+
+describe('JobProcessor lock refresh at start', () => {
+	it('does not run a job twice when it waited in the local queue for most of its lockLifetime', async () => {
+		const backend = new InMemoryBackend();
+		const agenda = new Agenda({ backend, processEvery: 100, maxConcurrency: 10, defaultConcurrency: 10 });
+		agenda.on('error', () => {});
+
+		const starts: string[] = [];
+		agenda.define(
+			'slow',
+			async job => {
+				starts.push(job.attrs._id!.toString());
+				await delay(800);
+			},
+			{ lockLifetime: 1000, concurrency: 1 }
+		);
+
+		// Both jobs get locked at once; the second waits ~800 ms in the local queue, so without a
+		// refresh at start its lock expires ~200 ms into its run and it is locked and run again.
+		for (const id of ['1', '2']) {
+			backend.repository.seed({
+				_id: id,
+				name: 'slow',
+				priority: 0,
+				type: 'normal',
+				nextRunAt: new Date(Date.now() - 1000)
+			} as never);
+		}
+		await agenda.start();
+		await delay(3000);
+		await agenda.stop();
+
+		expect(starts.sort()).toEqual(['1', '2']);
+	}, 20000);
+
+	it('skips the run when another worker re-locked the job before it started', async () => {
+		const backend = new InMemoryBackend();
+		const repo = backend.repository;
+		const agenda = new Agenda({ backend, processEvery: 100, maxConcurrency: 10, defaultConcurrency: 10 });
+		agenda.on('error', () => {});
+
+		let runs = 0;
+		agenda.define('task', async () => {
+			runs += 1;
+		});
+
+		// Simulate worker B's expired-lock recovery landing between our isExpired() check and
+		// the start: the stored lock changes, so the compare-and-set must fail.
+		const takenOverLock = new Date(Date.now() + 60000);
+		const realRenew = repo.renewLock.bind(repo);
+		repo.renewLock = async (job, expected, next) => {
+			await repo.saveJobState({ ...job, lockedAt: takenOverLock });
+			return realRenew(job, expected, next);
+		};
+
+		repo.seed({
+			_id: '7',
+			name: 'task',
+			priority: 0,
+			type: 'normal',
+			nextRunAt: new Date(Date.now() - 1000)
+		} as never);
+		await agenda.start();
+		await delay(500);
+		await agenda.stop();
+
+		expect(runs).toBe(0);
+		expect((await repo.getJobById('7'))!.lockedAt!.getTime()).toBe(takenOverLock.getTime());
 	}, 20000);
 });

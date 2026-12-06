@@ -830,6 +830,36 @@ export class RedisJobRepository implements JobRepository {
 		return this.hashToJob(jobData);
 	}
 
+	private static readonly RENEW_LOCK_SCRIPT = `
+		local stored = redis.call('HGET', KEYS[1], 'lockedAtMs')
+		if not stored or stored == 'null' or tonumber(stored) ~= tonumber(ARGV[1]) then
+			return 0
+		end
+		redis.call('HSET', KEYS[1], 'lockedAtMs', ARGV[2], 'lastModifiedBy', ARGV[3], 'updatedAt', ARGV[4])
+		return 1
+	`;
+
+	async renewLock(
+		job: JobParameters,
+		expectedLockedAt: Date,
+		newLockedAt: Date,
+		options: JobRepositoryOptions | undefined
+	): Promise<boolean> {
+		if (!job._id) {
+			return false;
+		}
+		const result = await this.redis.eval(
+			RedisJobRepository.RENEW_LOCK_SCRIPT,
+			1,
+			this.key(`job:${job._id.toString()}`),
+			String(expectedLockedAt.getTime()),
+			String(newLockedAt.getTime()),
+			options?.lastModifiedBy ?? 'null',
+			new Date().toISOString()
+		);
+		return result === 1;
+	}
+
 	async saveJobState(
 		job: JobParameters,
 		options: JobRepositoryOptions | undefined

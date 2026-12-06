@@ -526,6 +526,84 @@ export function repositoryTestSuite(config: RepositoryTestConfig): void {
 			});
 		});
 
+		describe('renewLock', () => {
+			const save = (name: string) =>
+				repo.saveJob(
+					{ name, priority: 0, nextRunAt: new Date(Date.now() - 1000), type: 'normal', data: {} },
+					undefined
+				);
+
+			it('should refresh a lock taken with lockJob', async () => {
+				if (!repo.renewLock) return;
+				const saved = await save('renew-lockjob');
+				const locked = await repo.lockJob(saved, undefined);
+				const next = new Date(Date.now() + 5000);
+
+				expect(await repo.renewLock(locked!, locked!.lockedAt!, next, undefined)).toBe(true);
+				const retrieved = await repo.getJobById(saved._id!.toString());
+				expect(retrieved!.lockedAt!.getTime()).toBe(next.getTime());
+			});
+
+			it('should refresh a lock taken with getNextJobToRun', async () => {
+				if (!repo.renewLock) return;
+				await save('renew-next');
+				const now = new Date();
+				const locked = await repo.getNextJobToRun(
+					'renew-next',
+					new Date(now.getTime() + 1000),
+					new Date(now.getTime() - 60000),
+					now,
+					undefined
+				);
+				const next = new Date(Date.now() + 5000);
+
+				expect(await repo.renewLock(locked!, locked!.lockedAt!, next, undefined)).toBe(true);
+				const retrieved = await repo.getJobById(locked!._id!.toString());
+				expect(retrieved!.lockedAt!.getTime()).toBe(next.getTime());
+			});
+
+			it('should not refresh a lock another worker re-locked after it expired', async () => {
+				if (!repo.renewLock) return;
+				await save('renew-stolen');
+				// worker A locks the job
+				const lockedByA = await repo.getNextJobToRun(
+					'renew-stolen',
+					new Date(),
+					new Date(Date.now() - 60000),
+					new Date(),
+					undefined
+				);
+				await new Promise(resolve => setTimeout(resolve, 10));
+				// worker B's expired-lock recovery re-locks it (B's deadline is ahead of A's lock,
+				// as with a short lockLifetime or clock skew between hosts)
+				const lockedByB = await repo.getNextJobToRun(
+					'renew-stolen',
+					new Date(),
+					new Date(Date.now() + 60000),
+					new Date(),
+					undefined
+				);
+				expect(lockedByB).toBeDefined();
+
+				expect(
+					await repo.renewLock(lockedByA!, lockedByA!.lockedAt!, new Date(), undefined)
+				).toBe(false);
+				const retrieved = await repo.getJobById(lockedByA!._id!.toString());
+				expect(retrieved!.lockedAt!.getTime()).toBe(lockedByB!.lockedAt!.getTime());
+			});
+
+			it('should not lock a job that was unlocked', async () => {
+				if (!repo.renewLock) return;
+				const saved = await save('renew-unlocked');
+				const locked = await repo.lockJob(saved, undefined);
+				await repo.unlockJob(locked!);
+
+				expect(await repo.renewLock(locked!, locked!.lockedAt!, new Date(), undefined)).toBe(false);
+				const retrieved = await repo.getJobById(saved._id!.toString());
+				expect(retrieved!.lockedAt == null).toBe(true);
+			});
+		});
+
 		describe('getNextJobToRun', () => {
 			it('should get the next job to run', async () => {
 				await repo.saveJob({

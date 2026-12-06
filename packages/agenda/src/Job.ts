@@ -459,6 +459,32 @@ export class Job<DATA = unknown | void> {
 	}
 
 	/**
+	 * Refreshes "lockedAt" right before the job starts, so the lock lifetime counts from the start
+	 * of the run and not from when the job was locked into the local queue.
+	 * Uses a compare-and-set when the backend supports it.
+	 * @returns false if another worker re-locked the job in the meantime; the job must not run then
+	 */
+	async renewLockBeforeRun(): Promise<boolean> {
+		const expectedLockedAt = this.attrs.lockedAt;
+		if (!expectedLockedAt) {
+			return true;
+		}
+		const newLockedAt = new Date();
+		const { db } = this.agenda;
+		if (db.renewLock) {
+			const renewed = await db.renewLock(this.attrs, expectedLockedAt, newLockedAt, {
+				lastModifiedBy: this.agenda.attrs.name || undefined
+			});
+			if (!renewed) {
+				return false;
+			}
+		}
+		// without renewLock, run() persists the new value through saveJobState
+		this.attrs.lockedAt = newLockedAt;
+		return true;
+	}
+
+	/**
 	 * Updates "lockedAt" time so the job does not get picked up again
 	 * @param progress 0 to 100
 	 */

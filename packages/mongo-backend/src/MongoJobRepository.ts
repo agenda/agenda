@@ -751,6 +751,22 @@ export class MongoJobRepository implements JobRepository {
 		}
 	}
 
+	async renewLock(
+		job: JobParameters,
+		expectedLockedAt: Date,
+		newLockedAt: Date,
+		options: JobRepositoryOptions | undefined
+	): Promise<boolean> {
+		if (!job._id) {
+			return false;
+		}
+		const result = await this.collection.updateOne(
+			{ _id: new ObjectId(job._id.toString()), lockedAt: new Date(expectedLockedAt) },
+			{ $set: { lockedAt: newLockedAt, lastModifiedBy: options?.lastModifiedBy ?? null } }
+		);
+		return result.matchedCount === 1;
+	}
+
 	async saveJobState(
 		job: JobParameters,
 		options: JobRepositoryOptions | undefined
