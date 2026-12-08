@@ -374,3 +374,56 @@ describe('JobProcessor lock ownership', () => {
 		expect(stored.lockedAt).toBeUndefined();
 	}, 20000);
 });
+
+describe('JobProcessor queued job whose lock expired before it started', () => {
+	it('drops the local lock too, so it does not count against lockLimit forever', async () => {
+		const backend = new InMemoryBackend();
+		const repo = backend.repository;
+		// maxConcurrency 1: while `long` runs, `short` has to wait in the local queue
+		const agenda = new Agenda({ backend, processEvery: 100, maxConcurrency: 1 });
+		agenda.on('error', () => {});
+
+		agenda.define(
+			'long',
+			async job => {
+				for (let i = 0; i < 6; i++) {
+					await delay(250);
+					await job.touch();
+				}
+			},
+			{ lockLifetime: 1000, lockLimit: 1 }
+		);
+		let shortRuns = 0;
+		agenda.define(
+			'short',
+			async () => {
+				shortRuns += 1;
+			},
+			{ lockLifetime: 1000, lockLimit: 1 }
+		);
+
+		repo.seed({
+			_id: '1',
+			name: 'long',
+			priority: 0,
+			type: 'normal',
+			nextRunAt: new Date(Date.now() - 2000)
+		} as never);
+		repo.seed({
+			_id: '2',
+			name: 'short',
+			priority: 0,
+			type: 'normal',
+			nextRunAt: new Date(Date.now() - 1000)
+		} as never);
+
+		await agenda.start();
+		await delay(4000);
+		const stats = await agenda.getRunningStats();
+		await agenda.stop();
+
+		expect(shortRuns).toBe(1);
+		expect(stats.jobStatus?.short?.locked).toBe(0);
+		expect(stats.lockedJobs).toBe(0);
+	}, 20000);
+});
