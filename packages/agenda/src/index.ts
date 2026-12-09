@@ -240,6 +240,7 @@ export class Agenda extends EventEmitter {
 
 	private startPromise?: Promise<void>;
 
+	/** Resolves once the backend is connected; rejects with the error if connecting fails. */
 	readonly ready: Promise<void>;
 
 	isActiveJobProcessor(): boolean {
@@ -272,7 +273,8 @@ export class Agenda extends EventEmitter {
 
 	/**
 	 * @param config - Agenda configuration with backend
-	 * @param cb - Optional callback after Agenda is ready
+	 * @param cb - Optional callback, called once the backend is connected, or with the error if
+	 *   connecting fails
 	 */
 	constructor(config: AgendaOptions, cb?: (error?: Error) => void) {
 		super();
@@ -321,16 +323,20 @@ export class Agenda extends EventEmitter {
 		// Notification channel priority: explicit config > backend's channel
 		this.setNotificationChannel(config.notificationChannel ?? config.backend.notificationChannel);
 
-		// Ready promise resolves when backend is connected
-		this.ready = new Promise(resolve => {
-			this.once('ready', resolve);
-		});
-
-		// Connect the backend
-		this.backend.connect().then(() => this.emit('ready'));
+		// Connect the backend. `ready` resolves once it is connected. If connecting fails, `ready`
+		// rejects with that error (so do start() and the other calls that wait for it), the
+		// callback receives it and an 'error' event is emitted.
+		this.ready = this.backend.connect();
+		this.ready.then(
+			() => this.emit('ready'),
+			error => this.emit('error', error)
+		);
 
 		if (cb) {
-			this.ready.then(() => cb());
+			this.ready.then(
+				() => cb(),
+				error => cb(error)
+			);
 		}
 	}
 
