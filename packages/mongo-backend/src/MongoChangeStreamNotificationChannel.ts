@@ -154,15 +154,61 @@ export class MongoChangeStreamNotificationChannel extends BaseNotificationChanne
 			log('creating change stream with options: %O', options);
 
 			// Create the change stream
-			this.changeStream = this.collection.watch(pipeline, options);
+			const changeStream = this.collection.watch(pipeline, options);
+			this.changeStream = changeStream;
 
-			// Handle change events
-			this.changeStream.on('change', (change: ChangeStreamDocument) => {
+			// watch() returns before the server has opened the change stream: the driver
+			// sends the aggregate command once a 'change' listener starts reading. Changes
+			// written before the server opens it are not reported, so connect() waits until
+			// it is open. The driver stores the first resume token from the server's first
+			// reply (post-batch resume token), so 'resumeTokenChanged' marks that point.
+			const opened = new Promise<void>((resolve, reject) => {
+				const cleanup = () => {
+					changeStream.off('resumeTokenChanged', onOpen);
+					changeStream.off('error', onError);
+					changeStream.off('close', onClose);
+				};
+				const onOpen = () => {
+					cleanup();
+					resolve();
+				};
+				const onError = (error: Error) => {
+					cleanup();
+					reject(error);
+				};
+				const onClose = () => {
+					cleanup();
+					reject(new Error('change stream closed before it was opened'));
+				};
+				changeStream.on('resumeTokenChanged', onOpen);
+				changeStream.on('error', onError);
+				changeStream.on('close', onClose);
+			});
+
+			// Handle change events (attaching this listener starts the change stream)
+			changeStream.on('change', (change: ChangeStreamDocument) => {
 				this.handleChange(change);
 			});
 
+			try {
+				await opened;
+			} catch (error) {
+				if (this.changeStream === changeStream) {
+					this.changeStream = undefined;
+				}
+				await changeStream.close().catch(() => {
+					// ignore close errors, the open error is reported
+				});
+				if (this._state === 'disconnected') {
+					// disconnect() was called while the change stream was opening
+					log('disconnected while the change stream was opening');
+					return;
+				}
+				throw error;
+			}
+
 			// Handle errors
-			this.changeStream.on('error', (error: Error) => {
+			changeStream.on('error', (error: Error) => {
 				log('change stream error: %O', error);
 				this.emit('error', error);
 
@@ -172,7 +218,7 @@ export class MongoChangeStreamNotificationChannel extends BaseNotificationChanne
 			});
 
 			// Handle stream close - only treat as connection loss if we didn't initiate it
-			this.changeStream.on('close', () => {
+			changeStream.on('close', () => {
 				log('change stream closed (state=%s)', this._state);
 				// Only handle as connection loss if we're still in connected state
 				// (not if we're disconnecting or already disconnected)

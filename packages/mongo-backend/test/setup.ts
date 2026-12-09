@@ -15,7 +15,9 @@ export async function setup() {
 	replSet = await MongoMemoryReplSet.create({
 		replSet: {
 			count: 1, // Single node replica set is sufficient for testing
-			storageEngine: 'wiredTiger'
+			storageEngine: 'wiredTiger',
+			// Allow configureFailPoint, used to delay server replies in tests
+			args: ['--setParameter', 'enableTestCommands=1']
 		}
 	});
 

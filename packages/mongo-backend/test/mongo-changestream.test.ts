@@ -429,3 +429,125 @@ describe('MongoChangeStreamNotificationChannel change stream tests', () => {
 		expect(channel.state).toBe('connected');
 	});
 });
+
+// ============================================================================
+// Opening the change stream (connect() must not resolve before the server has
+// opened it, or changes written right after connect() are missed)
+// ============================================================================
+
+describe('MongoChangeStreamNotificationChannel opening the change stream', () => {
+	// Clients with this app name get their aggregate commands delayed by the
+	// failpoint, so only this block's channels are slowed down.
+	const SLOW_OPEN_APP_NAME = 'agenda-changestream-slow-open';
+	const AGGREGATE_DELAY_MS = 300;
+
+	let dbName: string;
+	let db: Db;
+	let client: MongoClient;
+	let slowClient: MongoClient;
+	let adminClient: MongoClient;
+	let channel: MongoChangeStreamNotificationChannel;
+	let collectionName: string;
+
+	beforeAll(async () => {
+		const baseUri = process.env.MONGO_URI;
+		if (!baseUri) {
+			throw new Error('MONGO_URI not set');
+		}
+
+		dbName = `agenda_test_${randomUUID().replace(/-/g, '')}`;
+		const url = new URL(baseUri);
+		url.pathname = `/${dbName}`;
+		const uri = url.toString();
+
+		client = await MongoClient.connect(uri, testMongoClientOptions);
+		db = client.db(dbName);
+		slowClient = await MongoClient.connect(uri, {
+			...testMongoClientOptions,
+			appName: SLOW_OPEN_APP_NAME
+		});
+
+		// configureFailPoint is not part of the Stable API, so this client does not use it
+		adminClient = await MongoClient.connect(baseUri);
+		await adminClient.db('admin').command({
+			configureFailPoint: 'failCommand',
+			mode: 'alwaysOn',
+			data: {
+				failCommands: ['aggregate'],
+				appName: SLOW_OPEN_APP_NAME,
+				blockConnection: true,
+				blockTimeMS: AGGREGATE_DELAY_MS
+			}
+		});
+	});
+
+	afterAll(async () => {
+		if (adminClient) {
+			await adminClient.db('admin').command({ configureFailPoint: 'failCommand', mode: 'off' });
+			await adminClient.close();
+		}
+		await slowClient?.close();
+		if (db) {
+			await db.dropDatabase();
+		}
+		await client?.close();
+	});
+
+	beforeEach(() => {
+		collectionName = getUniqueCollectionName();
+		channel = new MongoChangeStreamNotificationChannel({
+			db: slowClient.db(dbName),
+			collection: collectionName
+		});
+	});
+
+	afterEach(async () => {
+		if (channel && channel.state !== 'disconnected') {
+			await channel.disconnect();
+		}
+		try {
+			await db.collection(collectionName).drop();
+		} catch {
+			// Ignore if collection doesn't exist
+		}
+	});
+
+	it('should report a job inserted right after connect() resolves', async () => {
+		await channel.connect();
+		expect(channel.state).toBe('connected');
+
+		const notifications: JobNotification[] = [];
+		channel.subscribe(async notification => {
+			notifications.push(notification);
+		});
+
+		// Written from another client, without waiting: this insert reaches the
+		// server long before a change stream that was not yet open would be
+		await db.collection(collectionName).insertOne({
+			name: 'inserted-right-after-connect',
+			nextRunAt: new Date(),
+			priority: 0,
+			type: 'normal',
+			data: {}
+		});
+
+		await waitFor(() => notifications.length >= 1, { timeout: 3000 });
+		expect(notifications[0].jobName).toBe('inserted-right-after-connect');
+	});
+
+	it('should stay disconnected when disconnect() is called while connect() is opening the stream', async () => {
+		const states: NotificationChannelState[] = [];
+		channel.on('stateChange', state => states.push(state));
+
+		const connecting = channel.connect();
+		await channel.disconnect();
+		await connecting;
+
+		// Longer than the aggregate delay, so a scheduled reconnect would have started
+		await new Promise(resolve => setTimeout(resolve, AGGREGATE_DELAY_MS * 2));
+
+		expect(channel.state).toBe('disconnected');
+		expect(states).not.toContain('connected');
+		expect(states).not.toContain('reconnecting');
+	});
+});
