@@ -118,7 +118,9 @@ export interface JobRepository {
 	): Promise<JobParameters | undefined>;
 
 	/**
-	 * Unlock a single job
+	 * Unlock a single job, unless it is running (nextRunAt is null).
+	 * If `job.lockedAt` is set, the job is only unlocked while its lock is still that one, so a
+	 * lock another worker took in the meantime stays.
 	 */
 	unlockJob(job: JobParameters): Promise<void>;
 

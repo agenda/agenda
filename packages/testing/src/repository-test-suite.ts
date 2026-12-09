@@ -543,6 +543,48 @@ export function repositoryTestSuite(config: RepositoryTestConfig): void {
 				expect(retrieved!.lockedAt == null).toBe(true);
 			});
 
+			it('should not unlock a job another worker re-locked', async () => {
+				await repo.saveJob({
+					name: 'unlock-relocked',
+					priority: 0,
+					nextRunAt: new Date(Date.now() - 1000),
+					type: 'normal',
+					data: {}
+				}, undefined);
+				const lock = (lockDeadline: Date) =>
+					repo.getNextJobToRun('unlock-relocked', new Date(Date.now() + 1000), lockDeadline, new Date(), undefined);
+
+				// worker A locks the job
+				const lockedByA = await lock(new Date(Date.now() - 60000));
+				await new Promise(resolve => setTimeout(resolve, 10));
+				// worker B's expired-lock recovery re-locks it (B's deadline is past A's lock,
+				// as with a short lockLifetime or clock skew between hosts)
+				const lockedByB = await lock(new Date(Date.now() + 60000));
+				expect(lockedByB).toBeDefined();
+
+				// A releasing the lock it held must leave B's lock alone
+				await repo.unlockJob(lockedByA!);
+
+				const retrieved = await repo.getJobById(lockedByA!._id!.toString());
+				expect(retrieved!.lockedAt).toEqual(lockedByB!.lockedAt);
+			});
+
+			it('should unlock a job unconditionally when no lockedAt is given', async () => {
+				const saved = await repo.saveJob({
+					name: 'unlock-unconditional',
+					priority: 0,
+					nextRunAt: new Date(Date.now() - 1000),
+					type: 'normal',
+					data: {}
+				}, undefined);
+				const locked = await repo.lockJob(saved, undefined);
+
+				await repo.unlockJob({ ...locked!, lockedAt: undefined });
+
+				const retrieved = await repo.getJobById(saved._id!.toString());
+				expect(retrieved!.lockedAt == null).toBe(true);
+			});
+
 			it('should unlock multiple jobs', async () => {
 				const job1 = await repo.saveJob({
 					name: 'multi-unlock-1',

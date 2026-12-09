@@ -534,12 +534,16 @@ export class PostgresJobRepository implements JobRepository {
 	async unlockJob(job: JobParameters): Promise<void> {
 		if (!job._id) return;
 
-		// Only unlock jobs which are not currently processed (nextRunAt is not null)
+		// Only unlock jobs which are not currently processed (nextRunAt is not null), and only
+		// the lock the caller holds, not one another worker took since. lockJob() sets locked_at
+		// with NOW() (microseconds); job.lockedAt is truncated to milliseconds by the pg driver.
 		await this.pool.query(
 			`UPDATE "${this.tableName}"
 			 SET locked_at = NULL
-			 WHERE id = $1 AND next_run_at IS NOT NULL`,
-			[job._id.toString()]
+			 WHERE id = $1 AND next_run_at IS NOT NULL${
+					job.lockedAt ? ` AND date_trunc('milliseconds', locked_at) = $2::timestamptz` : ''
+				}`,
+			[job._id.toString(), ...(job.lockedAt ? [job.lockedAt] : [])]
 		);
 	}
 

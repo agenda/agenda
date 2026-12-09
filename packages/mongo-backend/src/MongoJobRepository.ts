@@ -606,10 +606,15 @@ export class MongoJobRepository implements JobRepository {
 	async unlockJob(job: JobParameters): Promise<void> {
 		if (!job._id) return;
 		// only unlock jobs which are not currently processed (nextRunAt is not null)
-		await this.collection.updateOne(
-			{ _id: new ObjectId(job._id.toString()), nextRunAt: { $ne: null } },
-			{ $unset: { lockedAt: true } }
-		);
+		const filter: Filter<MongoJobDocument> = {
+			_id: new ObjectId(job._id.toString()),
+			nextRunAt: { $ne: null }
+		};
+		if (job.lockedAt) {
+			// only release the lock the caller holds, not one another worker took since
+			filter.lockedAt = new Date(job.lockedAt);
+		}
+		await this.collection.updateOne(filter, { $unset: { lockedAt: true } });
 	}
 
 	/**

@@ -642,14 +642,30 @@ export class RedisJobRepository implements JobRepository {
 	async unlockJob(job: JobParameters): Promise<void> {
 		if (!job._id) return;
 
-		const jobId = job._id.toString();
-
-		// Only unlock jobs which are not currently processed (nextRunAt is not null)
-		const nextRunAt = await this.redis.hget(this.key(`job:${jobId}`), 'nextRunAt');
-		if (nextRunAt && nextRunAt !== 'null') {
-			await this.redis.hset(this.key(`job:${jobId}`), 'lockedAtMs', 'null');
-		}
+		// Only unlock jobs which are not currently processed (nextRunAt is not null), and only
+		// the lock the caller holds, not one another worker took since
+		await this.redis.eval(
+			RedisJobRepository.UNLOCK_JOB_SCRIPT,
+			1,
+			this.key(`job:${job._id.toString()}`),
+			job.lockedAt ? String(new Date(job.lockedAt).getTime()) : ''
+		);
 	}
+
+	private static readonly UNLOCK_JOB_SCRIPT = `
+		local nextRunAt = redis.call('HGET', KEYS[1], 'nextRunAt')
+		if not nextRunAt or nextRunAt == 'null' then
+			return 0
+		end
+		if ARGV[1] ~= '' then
+			local stored = redis.call('HGET', KEYS[1], 'lockedAtMs')
+			if not stored or stored == 'null' or tonumber(stored) ~= tonumber(ARGV[1]) then
+				return 0
+			end
+		end
+		redis.call('HSET', KEYS[1], 'lockedAtMs', 'null')
+		return 1
+	`;
 
 	async unlockJobs(jobIds: (JobId | string)[]): Promise<void> {
 		if (jobIds.length === 0) return;
