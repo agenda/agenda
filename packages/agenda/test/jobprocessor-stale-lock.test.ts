@@ -1,7 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { Agenda } from '../src/index.js';
+import { Agenda, JobLockLostError } from '../src/index.js';
 import type { AgendaBackend } from '../src/index.js';
-import type { JobRepository, RemoveJobsOptions } from '../src/types/JobRepository.js';
+import type {
+	JobRepository,
+	RemoveJobsOptions,
+	SaveJobStateOptions
+} from '../src/types/JobRepository.js';
 import type { JobParameters } from '../src/types/JobParameters.js';
 
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
@@ -16,6 +20,12 @@ class InMemoryRepository implements JobRepository {
 	private store = new Map<string, JobParameters>();
 
 	private nextId = 1;
+
+	/** false: behave like a backend that predates SaveJobStateOptions.expectedLockedAt */
+	conditionalSave = true;
+
+	/** optional latency for saveJobState, to let concurrent writes land out of order */
+	saveJobStateDelay?: () => number;
 
 	async connect(): Promise<void> {}
 
@@ -70,13 +80,20 @@ class InMemoryRepository implements JobRepository {
 		return { ...copy };
 	}
 
-	async saveJobState(job: JobParameters) {
+	async saveJobState(job: JobParameters, options?: SaveJobStateOptions) {
+		if (this.saveJobStateDelay) {
+			await delay(this.saveJobStateDelay());
+		}
+		const conditional = this.conditionalSave && options?.expectedLockedAt !== undefined;
 		if (!job._id) {
-			return;
+			return conditional ? false : undefined;
 		}
 		const existing = this.store.get(job._id.toString());
 		if (!existing) {
-			return;
+			return conditional ? false : undefined;
+		}
+		if (conditional && existing.lockedAt?.getTime() !== options!.expectedLockedAt!.getTime()) {
+			return false;
 		}
 		existing.lockedAt = job.lockedAt;
 		existing.lastRunAt = job.lastRunAt;
@@ -84,6 +101,7 @@ class InMemoryRepository implements JobRepository {
 		existing.nextRunAt = job.nextRunAt;
 		existing.progress = job.progress;
 		existing.failCount = job.failCount;
+		return conditional ? true : undefined;
 	}
 
 	async lockJob(job: JobParameters) {
@@ -154,9 +172,13 @@ class InMemoryRepository implements JobRepository {
 		return size;
 	}
 
-	// test helper
+	// test helpers
 	seed(job: JobParameters): void {
 		this.store.set(job._id!.toString(), job);
+	}
+
+	stored(id: string): JobParameters | undefined {
+		return this.store.get(id);
 	}
 }
 
@@ -207,5 +229,148 @@ describe('JobProcessor stale lock on a future-dated job', () => {
 
 		expect(ranAt).toBeGreaterThan(0);
 		expect(ranAt - (start + dueIn)).toBeLessThan(1000);
+	}, 20000);
+});
+
+describe('JobProcessor lock ownership', () => {
+	const setup = () => {
+		const backend = new InMemoryBackend();
+		const agenda = new Agenda({ backend, processEvery: 100, maxConcurrency: 10, defaultConcurrency: 10 });
+		const errors: Error[] = [];
+		const fails: string[] = [];
+		agenda.on('error', error => errors.push(error));
+		agenda.on('fail', (error: Error) => fails.push(error.message));
+		return { agenda, repo: backend.repository, errors, fails };
+	};
+
+	const seedDue = (repo: InMemoryRepository, id: string, name: string) =>
+		repo.seed({
+			_id: id,
+			name,
+			priority: 0,
+			type: 'normal',
+			nextRunAt: new Date(Date.now() - 1000)
+		} as never);
+
+	for (const conditionalSave of [true, false]) {
+		it(`does not run a job twice when it waited in the local queue for most of its lockLifetime (${
+			conditionalSave ? 'conditional save' : 'backend without conditional save'
+		})`, async () => {
+			const { agenda, repo } = setup();
+			repo.conditionalSave = conditionalSave;
+
+			const starts: string[] = [];
+			agenda.define(
+				'slow',
+				async job => {
+					starts.push(job.attrs._id!.toString());
+					await delay(800);
+				},
+				{ lockLifetime: 1000, concurrency: 1 }
+			);
+
+			// Both jobs are locked at once; the second waits ~800 ms in the local queue. Without a
+			// lock refresh at start, its lock expires ~200 ms into its run, and the expired-lock
+			// recovery locks and runs it a second time.
+			seedDue(repo, '1', 'slow');
+			seedDue(repo, '2', 'slow');
+			await agenda.start();
+			await delay(3000);
+			await agenda.stop();
+
+			expect(starts.sort()).toEqual(['1', '2']);
+			expect(repo.stored('2')!.lockedAt).toBeUndefined();
+		}, 20000);
+	}
+
+	it('skips the run when another worker re-locked the job before it started', async () => {
+		const { agenda, repo, errors, fails } = setup();
+
+		let runs = 0;
+		agenda.define('task', async () => {
+			runs += 1;
+		});
+
+		// Worker B's expired-lock recovery lands between our isExpired() check and the start
+		// write: the stored lock changes, so the conditional start write must fail.
+		const takenOverLock = new Date(Date.now() + 60000);
+		const realSave = repo.saveJobState.bind(repo);
+		let tookOver = false;
+		repo.saveJobState = async (job, options) => {
+			if (!tookOver && options?.expectedLockedAt) {
+				tookOver = true;
+				repo.stored(job._id!.toString())!.lockedAt = takenOverLock;
+			}
+			return realSave(job, options);
+		};
+
+		seedDue(repo, '7', 'task');
+		await agenda.start();
+		await delay(500);
+		await agenda.stop();
+
+		expect(runs).toBe(0);
+		expect(repo.stored('7')!.lockedAt!.getTime()).toBe(takenOverLock.getTime());
+		expect(repo.stored('7')!.lastRunAt).toBeUndefined();
+		// skipping is not a failure of the job
+		expect(errors).toEqual([]);
+		expect(fails).toEqual([]);
+	}, 20000);
+
+	it('leaves the lock of a worker that took the job over during the run alone', async () => {
+		const { agenda, repo } = setup();
+
+		const takenOverLock = new Date(Date.now() + 60000);
+		let touchError: unknown;
+		agenda.define('task', async job => {
+			// another worker re-locks the job while it runs here
+			repo.stored(job.attrs._id!.toString())!.lockedAt = takenOverLock;
+			try {
+				await job.touch(50);
+			} catch (error) {
+				touchError = error;
+			}
+		});
+
+		seedDue(repo, '8', 'task');
+		await agenda.start();
+		await delay(500);
+		await agenda.stop();
+
+		// touch() must not take the lock back ...
+		expect(touchError).toBeInstanceOf(JobLockLostError);
+		// ... and the end of the run must not release (or overwrite) the other worker's lock
+		const stored = repo.stored('8')!;
+		expect(stored.lockedAt!.getTime()).toBe(takenOverLock.getTime());
+		expect(stored.progress).toBeUndefined();
+		expect(stored.lastFinishedAt).toBeUndefined();
+	}, 20000);
+
+	it('does not report a lost lock for touch() calls that are not awaited', async () => {
+		const { agenda, repo, errors } = setup();
+		// each write is faster than the one before, so unserialized writes land out of order
+		let writes = 0;
+		repo.saveJobStateDelay = () => Math.max(0, 70 - 10 * writes++);
+
+		const touchErrors: unknown[] = [];
+		agenda.define('task', async job => {
+			const touches = [10, 20, 30, 40, 50].map(progress =>
+				job.touch(progress).catch(error => touchErrors.push(error))
+			);
+			await Promise.all(touches);
+		});
+
+		seedDue(repo, '9', 'task');
+		await agenda.start();
+		await delay(1000);
+		await agenda.stop();
+
+		expect(touchErrors).toEqual([]);
+		expect(errors).toEqual([]);
+		const stored = repo.stored('9')!;
+		expect(stored.progress).toBe(50);
+		expect(stored.lastFinishedAt).toBeInstanceOf(Date);
+		// the end of the run released the lock
+		expect(stored.lockedAt).toBeUndefined();
 	}, 20000);
 });

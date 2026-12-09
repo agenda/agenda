@@ -10,6 +10,22 @@ export interface JobRepositoryOptions {
 }
 
 /**
+ * Options for saveJobState
+ */
+export interface SaveJobStateOptions extends JobRepositoryOptions {
+	/**
+	 * Makes the write conditional on the lock (compare-and-set): the state is only written if the
+	 * stored lockedAt still equals this value, i.e. this worker still holds the lock. The job
+	 * processor passes it for every write it makes while holding a lock (job start, touch(),
+	 * job end), so a worker whose lock expired and was taken over by another worker cannot
+	 * overwrite that worker's lock or state.
+	 *
+	 * The comparison is at millisecond precision (lockedAt values are JavaScript dates).
+	 */
+	expectedLockedAt?: Date;
+}
+
+/**
  * Options for removing jobs (database-agnostic)
  */
 export interface RemoveJobsOptions {
@@ -78,8 +94,19 @@ export interface JobRepository {
 
 	/**
 	 * Update job state fields (lockedAt, lastRunAt, progress, etc.)
+	 *
+	 * With `options.expectedLockedAt`, the write is a compare-and-set on the lock: it returns
+	 * `false` and writes nothing if the stored lockedAt differs (another worker re-locked the job,
+	 * the job was unlocked) or the job no longer exists, and `true` if the state was written.
+	 * Without it, the write is unconditional and an error is thrown if the job does not exist.
+	 *
+	 * Backends that predate `expectedLockedAt` ignore it and resolve to `undefined`; agenda then
+	 * falls back to an unconditional write, which cannot detect a lock taken over by another worker.
 	 */
-	saveJobState(job: JobParameters, options: JobRepositoryOptions | undefined): Promise<void>;
+	saveJobState(
+		job: JobParameters,
+		options: SaveJobStateOptions | undefined
+	): Promise<void | boolean>;
 
 	/**
 	 * Attempt to lock a job for processing

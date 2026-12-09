@@ -6,7 +6,7 @@ import type { Agenda, JobWithId } from './index.js';
 import type { JobParameters } from './types/JobParameters.js';
 import type { NotificationChannel, JobNotification } from './types/NotificationChannel.js';
 import type { DrainOptions, DrainResult } from './types/DrainOptions.js';
-import { Job } from './Job.js';
+import { Job, JobLockLostError } from './Job.js';
 import { JobProcessingQueue } from './JobProcessingQueue.js';
 const cancellableDelay = (ms: number) => {
 	let timer: ReturnType<typeof setTimeout>;
@@ -755,22 +755,40 @@ export class JobProcessor {
 					);
 				}
 			} catch (error) {
-				job.cancel(error instanceof Error ? error : undefined);
-				log.extend('runOrRetry')(
-					'[%s:%s] processing job failed',
-					job.attrs.name,
-					job.attrs._id,
-					error
-				);
-				this.agenda.logJobEvent({
-					level: 'error',
-					event: 'fail',
-					jobId: job.attrs._id?.toString(),
-					jobName: job.attrs.name,
-					message: `job processing error: ${error instanceof Error ? error.message : String(error)}`,
-					error: error instanceof Error ? error.message : String(error)
-				});
-				this.agenda.emit('error', error instanceof Error ? error : new Error(String(error)));
+				if (error instanceof JobLockLostError) {
+					// Job.run() found at start that the lock is not ours anymore: it expired while the
+					// job waited in the local queue and another worker re-locked the job (that worker
+					// runs it), or the job was unlocked or removed. Not a failure of the job: skip it.
+					log.extend('runOrRetry')(
+						'[%s:%s] lock no longer held at start, skipping',
+						job.attrs.name,
+						job.attrs._id
+					);
+					this.agenda.logJobEvent({
+						level: 'warn',
+						event: 'expired',
+						jobId: job.attrs._id?.toString(),
+						jobName: job.attrs.name,
+						message: 'lock no longer held when the job was about to start; skipped'
+					});
+				} else {
+					job.cancel(error instanceof Error ? error : undefined);
+					log.extend('runOrRetry')(
+						'[%s:%s] processing job failed',
+						job.attrs.name,
+						job.attrs._id,
+						error
+					);
+					this.agenda.logJobEvent({
+						level: 'error',
+						event: 'fail',
+						jobId: job.attrs._id?.toString(),
+						jobName: job.attrs.name,
+						message: `job processing error: ${error instanceof Error ? error.message : String(error)}`,
+						error: error instanceof Error ? error.message : String(error)
+					});
+					this.agenda.emit('error', error instanceof Error ? error : new Error(String(error)));
+				}
 			} finally {
 				jobIsRunning = false;
 				cancelWatchdogDelay?.();

@@ -718,6 +718,117 @@ export function repositoryTestSuite(config: RepositoryTestConfig): void {
 			});
 		});
 
+		describe('saveJobState with expectedLockedAt (compare-and-set on the lock)', () => {
+			const saveDue = (name: string) =>
+				repo.saveJob(
+					{ name, priority: 0, nextRunAt: new Date(Date.now() - 1000), type: 'normal', data: {} },
+					undefined
+				);
+
+			const lockViaGetNextJobToRun = (name: string, lockDeadline: Date) =>
+				repo.getNextJobToRun(name, new Date(Date.now() + 1000), lockDeadline, new Date(), undefined);
+
+			it('should write while holding a lock taken with lockJob', async () => {
+				const saved = await saveDue('cas-lockjob');
+				const locked = await repo.lockJob(saved, undefined);
+				const renewed = new Date(Date.now() + 5000);
+
+				const result = await repo.saveJobState(
+					{ ...locked!, lockedAt: renewed, progress: 10 },
+					{ expectedLockedAt: locked!.lockedAt! }
+				);
+
+				expect(result).toBe(true);
+				const retrieved = await repo.getJobById(saved._id!.toString());
+				expect(retrieved!.lockedAt!.getTime()).toBe(renewed.getTime());
+				expect(retrieved!.progress).toBe(10);
+			});
+
+			it('should write while holding a lock taken with getNextJobToRun', async () => {
+				await saveDue('cas-next');
+				const locked = await lockViaGetNextJobToRun('cas-next', new Date(Date.now() - 60000));
+				const renewed = new Date(Date.now() + 5000);
+
+				const result = await repo.saveJobState(
+					{ ...locked!, lockedAt: renewed },
+					{ expectedLockedAt: locked!.lockedAt! }
+				);
+
+				expect(result).toBe(true);
+				const retrieved = await repo.getJobById(locked!._id!.toString());
+				expect(retrieved!.lockedAt!.getTime()).toBe(renewed.getTime());
+			});
+
+			it('should release the lock it holds', async () => {
+				const saved = await saveDue('cas-release');
+				const locked = await repo.lockJob(saved, undefined);
+
+				const result = await repo.saveJobState(
+					{ ...locked!, lockedAt: undefined, lastFinishedAt: new Date() },
+					{ expectedLockedAt: locked!.lockedAt! }
+				);
+
+				expect(result).toBe(true);
+				const retrieved = await repo.getJobById(saved._id!.toString());
+				expect(retrieved!.lockedAt == null).toBe(true);
+				expect(retrieved!.lastFinishedAt).toBeDefined();
+			});
+
+			it('should write nothing once another worker re-locked the job', async () => {
+				await saveDue('cas-stolen');
+				// worker A locks the job
+				const lockedByA = await lockViaGetNextJobToRun('cas-stolen', new Date(Date.now() - 60000));
+				await new Promise(resolve => setTimeout(resolve, 10));
+				// worker B's expired-lock recovery re-locks it (B's deadline is past A's lock,
+				// as with a short lockLifetime or clock skew between hosts)
+				const lockedByB = await lockViaGetNextJobToRun('cas-stolen', new Date(Date.now() + 60000));
+				expect(lockedByB).toBeDefined();
+
+				// A's start write, A's touch() and A's end write must all leave B's lock alone
+				for (const lockedAt of [new Date(), undefined]) {
+					const result = await repo.saveJobState(
+						{ ...lockedByA!, lockedAt, progress: 99, lastFinishedAt: new Date() },
+						{ expectedLockedAt: lockedByA!.lockedAt! }
+					);
+					expect(result).toBe(false);
+				}
+
+				const retrieved = await repo.getJobById(lockedByA!._id!.toString());
+				expect(retrieved!.lockedAt!.getTime()).toBe(lockedByB!.lockedAt!.getTime());
+				expect(retrieved!.progress ?? undefined).toBeUndefined();
+				expect(retrieved!.lastFinishedAt ?? undefined).toBeUndefined();
+			});
+
+			it('should not lock a job that was unlocked', async () => {
+				const saved = await saveDue('cas-unlocked');
+				const locked = await repo.lockJob(saved, undefined);
+				await repo.unlockJob(locked!);
+
+				const result = await repo.saveJobState(
+					{ ...locked!, lockedAt: new Date() },
+					{ expectedLockedAt: locked!.lockedAt! }
+				);
+
+				expect(result).toBe(false);
+				const retrieved = await repo.getJobById(saved._id!.toString());
+				expect(retrieved!.lockedAt == null).toBe(true);
+			});
+
+			it('should return false instead of throwing for a removed job', async () => {
+				const saved = await saveDue('cas-removed');
+				const locked = await repo.lockJob(saved, undefined);
+				await repo.removeJobs({ id: saved._id! });
+
+				const result = await repo.saveJobState(
+					{ ...locked!, lockedAt: new Date() },
+					{ expectedLockedAt: locked!.lockedAt! }
+				);
+
+				expect(result).toBe(false);
+				expect(await repo.getJobById(saved._id!.toString())).toBeNull();
+			});
+		});
+
 		describe('getJobsOverview', () => {
 			it('should return overview of all job types', async () => {
 				await repo.saveJob({
