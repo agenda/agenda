@@ -1483,7 +1483,8 @@ specified in the signature and `done()` is called), it will automatically unlock
 
 Locks are time-based: if a worker crashes, its jobs become available again once their
 `lockLifetime` has passed, and a job that runs longer than its `lockLifetime` without calling
-`touch()` can be picked up by another worker while it is still running. See
+`touch()` can be picked up by another worker while it is still running (its `job.signal` is aborted;
+see [Long-running jobs and cancellation](#long-running-jobs-and-cancellation)). See
 [Delivery Guarantees and Failure Behavior](docs/guarantees.md) for every failure scenario.
 
 ## Manually working with a job

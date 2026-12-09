@@ -47,31 +47,35 @@ faster but requires long jobs to `touch()` more often.
 
 If a job neither finishes nor calls `touch()` within `lockLifetime`:
 
-1. The worker running it marks the run as failed locally: it emits `error`, logs an
-   `expired` event, frees the concurrency slot and cancels the job (`touch()` throws from
-   then on; a forked job's child process receives `'cancel'`).
-2. **The handler is not stopped.** JavaScript cannot abort a running promise, so the
-   in-process handler keeps running in the background.
-3. Other workers may now claim the job. For a one-time job this means it can run **twice at
-   the same time**. For a recurring job whose next run is in the future, the claiming
-   worker releases it again and it runs at its next scheduled time.
+1. The worker running it cancels the job: it emits `error`, logs an `expired` event and
+   aborts `job.signal` with the cancel error as its `reason`. `touch()` throws from then on,
+   and a forked job's child process receives `'cancel'`.
+2. **The handler is not stopped by force.** JavaScript cannot abort a running promise, so
+   an in-process handler keeps running until it notices the abort (by honouring
+   `job.signal` or calling `touch()`) or finishes. Until then it keeps its concurrency slot
+   on that worker.
+3. Other workers may now claim the job. For a one-time job whose handler ignores the
+   signal, this means it can run **twice at the same time**. For a recurring job whose next
+   run is in the future, the claiming worker releases it again and it runs at its next
+   scheduled time.
 4. When the old handler finishes, its final state write is skipped if another worker has
    re-claimed or released the job in the meantime.
 
-Handlers that run long must call `touch()` regularly. A `touch()` on a job that was
-cancelled or lost its lock throws, so calling it also lets a handler notice that it should
-stop.
+Handlers that run long must call `touch()` regularly and should honour `job.signal` (see
+[Long-running jobs](#long-running-jobs)).
 
 ### Graceful shutdown and deploys
 
 - **`agenda.drain()`** stops claiming new jobs, releases the locks of prefetched jobs that
   have not started (so other instances can run them right away), and waits for running jobs
-  to finish. Pass a timeout or an `AbortSignal` to bound the wait. Use this in `SIGTERM`
-  handlers.
-- **`agenda.stop()`** stops claiming new jobs and releases prefetched jobs, but does **not**
-  wait for running jobs. They keep their locks. If the process exits before they finish,
-  they are treated like a crash (see above). If `stop()` closes the database connection,
-  running jobs can no longer save their final state.
+  to finish without cancelling them. Pass a timeout or an `AbortSignal` to bound the wait;
+  when the timeout passes or the signal aborts, the jobs still running are cancelled
+  (`job.signal` is aborted). Use this in `SIGTERM` handlers.
+- **`agenda.stop()`** stops claiming new jobs, releases prefetched jobs and cancels running
+  jobs (`job.signal` is aborted), but does **not** wait for them. They keep their locks.
+  If the process exits before they finish, they are treated like a crash (see above). If
+  `stop()` closes the database connection, running jobs can no longer save their final
+  state.
 
 During a rolling deploy, old and new instances overlap safely: a job is claimed by only one
 of them, and jobs released by a draining instance are picked up by the others.
@@ -171,8 +175,15 @@ overlap itself as long as its runs finish or `touch()` within `lockLifetime`.
 
 - Call `job.touch()` (optionally with a progress value, `job.touch(50)`) more often than the
   job's `lockLifetime`, or raise `lockLifetime` for that job definition.
+- Honour `job.signal`, an `AbortSignal` that is aborted when the job is cancelled (lock
+  expired, `stop()`, or `drain()` timing out or being aborted). Pass it to APIs that accept
+  one (`fetch(url, { signal: job.signal })`) or check it between steps
+  (`job.signal.throwIfAborted()`). See
+  [Long-running jobs and cancellation](../README.md#long-running-jobs-and-cancellation).
 - `touch()` throws when the job was cancelled or its lock was taken over. Let that error
   end the handler.
+- A cancelled job keeps its concurrency slot until its handler returns, so a handler that
+  ignores the signal and never returns holds the slot until the process restarts.
 - For work that must be stopped hard, use fork mode: cancelling a forked job sends
   `'cancel'` to the child process.
 
@@ -184,13 +195,13 @@ that are due at nearly the same time.
 
 ## Summary
 
-| Question                                               | Answer                                                                                                                                               |
-| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Can two workers claim the same job at the same moment? | No. Claims are atomic on every backend.                                                                                                              |
-| Can a job run twice?                                   | Yes. A one-time job runs again if its worker crashes, or runs concurrently if it exceeds `lockLifetime` without `touch()`. Make handlers idempotent. |
-| Is a crashed recurring run retried?                    | No. The job continues at its next scheduled time.                                                                                                    |
-| How long until a crashed worker's job is recovered?    | Up to `lockLifetime` (default 10 minutes).                                                                                                           |
-| Is `every()` at startup on many replicas safe?         | Yes. One record per name.                                                                                                                            |
-| Are missed runs caught up?                             | Interval jobs: one catch-up run. Cron jobs: treat as skipped. Never one run per missed occurrence.                                                   |
-| Are concurrency limits global?                         | No, per Agenda instance.                                                                                                                             |
-| Can notifications be lost?                             | They can, but polling (`processEvery`) still picks the job up.                                                                                       |
+| Question                                               | Answer                                                                                                                                                                                    |
+| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Can two workers claim the same job at the same moment? | No. Claims are atomic on every backend.                                                                                                                                                   |
+| Can a job run twice?                                   | Yes. A one-time job runs again if its worker crashes, or runs concurrently if it exceeds `lockLifetime` without `touch()` and its handler ignores `job.signal`. Make handlers idempotent. |
+| Is a crashed recurring run retried?                    | No. The job continues at its next scheduled time.                                                                                                                                         |
+| How long until a crashed worker's job is recovered?    | Up to `lockLifetime` (default 10 minutes).                                                                                                                                                |
+| Is `every()` at startup on many replicas safe?         | Yes. One record per name.                                                                                                                                                                 |
+| Are missed runs caught up?                             | Interval jobs: one catch-up run. Cron jobs: treat as skipped. Never one run per missed occurrence.                                                                                        |
+| Are concurrency limits global?                         | No, per Agenda instance.                                                                                                                                                                  |
+| Can notifications be lost?                             | They can, but polling (`processEvery`) still picks the job up.                                                                                                                            |
