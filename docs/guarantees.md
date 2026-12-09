@@ -148,6 +148,21 @@ custom channels) only make workers react faster. Workers poll every `processEver
 or not a channel is configured, so a lost notification delays a job by at most
 `processEvery`; it is never lost.
 
+### Concurrent `unique()` saves
+
+Saves of jobs with a `unique()` constraint (including debounced saves) are serialized per
+job name and unique values, also across processes: each backend holds a short lock while it
+looks up the matching job and updates or inserts it (a transaction-scoped advisory lock on
+PostgreSQL, a lock document in the `<collection>_uniqueLocks` collection on MongoDB, a
+`SET NX` key on Redis). Concurrent saves of the same unique job therefore never create
+duplicates, and debounce state is never computed from a stale read. Saves with different
+unique values still run in parallel.
+
+On MongoDB and Redis, a lock left behind by a crashed process expires after 30 seconds, and a
+save that cannot get the lock within 30 seconds fails with an error. On PostgreSQL the lock
+ends with its transaction, so it is released automatically on commit, rollback or a lost
+connection.
+
 ## Failures and retries
 
 - When a handler throws (or calls `done(err)`), Agenda sets `failReason`, increments
@@ -202,6 +217,7 @@ that are due at nearly the same time.
 | Is a crashed recurring run retried?                    | No. The job continues at its next scheduled time.                                                                                                                                         |
 | How long until a crashed worker's job is recovered?    | Up to `lockLifetime` (default 10 minutes).                                                                                                                                                |
 | Is `every()` at startup on many replicas safe?         | Yes. One record per name.                                                                                                                                                                 |
+| Can concurrent `unique()` saves create duplicates?     | No. They are serialized per job name and unique values.                                                                                                                                   |
 | Are missed runs caught up?                             | Interval jobs: one catch-up run. Cron jobs: treat as skipped. Never one run per missed occurrence.                                                                                        |
 | Are concurrency limits global?                         | No, per Agenda instance.                                                                                                                                                                  |
 | Can notifications be lost?                             | They can, but polling (`processEvery`) still picks the job up.                                                                                                                            |
