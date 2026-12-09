@@ -23,7 +23,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import type { JobRepository, JobParameters } from '../../src/index.js';
+import type { JobRepository, JobParameters, JobsSort } from '../../src/index.js';
 
 export interface RepositoryTestConfig {
 	/** Name for the test suite */
@@ -277,6 +277,53 @@ export function repositoryTestSuite(config: RepositoryTestConfig): void {
 				expect(result.jobs[0].name).toBe('data-partial-test');
 				expect(result.jobs[0].data).toEqual({ searchField: 'searchValue', anotherField: 'anotherValue' });
 			});
+		});
+
+		describe('queryJobs pagination with equal sort values', () => {
+			// Jobs often share sort values: every instance of a job type has the same name, and all
+			// finished one-time jobs have nextRunAt null. Paging must still return every job exactly
+			// once, which needs a unique tiebreaker after the requested sort.
+			const count = 30;
+			const pageSize = 7;
+
+			beforeEach(async () => {
+				const ranAt = new Date(Date.now() - 86400000);
+				for (let i = 0; i < count; i++) {
+					await repo.saveJob(
+						{
+							name: 'paging-ties',
+							priority: 0,
+							nextRunAt: null,
+							lastRunAt: i % 2 ? ranAt : undefined,
+							type: 'normal',
+							data: { i }
+						} as never,
+						undefined
+					);
+				}
+			});
+
+			const sorts: Array<[string, JobsSort | undefined]> = [
+				['default sort', undefined],
+				['nextRunAt desc', { nextRunAt: 'desc' }],
+				['lastRunAt desc', { lastRunAt: 'desc' }],
+				['lastFinishedAt asc', { lastFinishedAt: 'asc' }],
+				['name asc', { name: 'asc' }]
+			];
+
+			for (const [label, sort] of sorts) {
+				it(`should return every job exactly once (${label})`, async () => {
+					const ids: string[] = [];
+					for (let skip = 0; skip < count; skip += pageSize) {
+						const { jobs, total } = await repo.queryJobs({ sort, skip, limit: pageSize });
+						expect(total).toBe(count);
+						ids.push(...jobs.map(job => job._id!.toString()));
+					}
+
+					expect(ids).toHaveLength(count);
+					expect(new Set(ids).size).toBe(count);
+				});
+			}
 		});
 
 		describe('removeJobs', () => {

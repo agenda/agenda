@@ -239,8 +239,11 @@ export class MongoJobRepository implements JobRepository {
 	 * Convert generic sort options to MongoDB sort
 	 */
 	private toMongoSort(sort?: JobsSort): Sort {
+		// _id comes last as a unique tiebreaker: MongoDB does not guarantee an order for
+		// documents with equal sort values, so without it skip/limit pages can repeat and skip
+		// jobs (e.g. all jobs with nextRunAt: null when sorting by nextRunAt).
 		if (!sort) {
-			return { nextRunAt: -1, lastRunAt: -1 };
+			return { nextRunAt: -1, lastRunAt: -1, _id: 1 };
 		}
 		const mongoSort: Record<string, 1 | -1> = {};
 		if (sort.nextRunAt !== undefined)
@@ -252,7 +255,11 @@ export class MongoJobRepository implements JobRepository {
 		if (sort.priority !== undefined) mongoSort.priority = this.toMongoSortDirection(sort.priority);
 		if (sort.name !== undefined) mongoSort.name = this.toMongoSortDirection(sort.name);
 		if (sort.data !== undefined) mongoSort.data = this.toMongoSortDirection(sort.data);
-		return Object.keys(mongoSort).length > 0 ? mongoSort : { nextRunAt: -1, lastRunAt: -1 };
+		if (Object.keys(mongoSort).length === 0) {
+			return { nextRunAt: -1, lastRunAt: -1, _id: 1 };
+		}
+		mongoSort._id = 1;
+		return mongoSort;
 	}
 
 	/**
