@@ -32,6 +32,10 @@ function makeRepo() {
 				});
 			}
 			return Promise.resolve({ rows: [], rowCount: 0 });
+		},
+		// unique() saves run in a transaction on a dedicated client; record its queries too
+		connect() {
+			return Promise.resolve({ query: pool.query, release() {} });
 		}
 	};
 	const repo = new PostgresJobRepository({ pool: pool as never, ensureSchema: false });
@@ -56,7 +60,7 @@ describe('PostgresJobRepository unique-constraint SQL injection', () => {
 		const maliciousPath = "id'; DROP TABLE agenda_jobs; --";
 		await repo.saveJob(baseJob({ [`data.${maliciousPath}`]: 'x' }) as never, undefined);
 
-		const select = calls.find(c => /^\s*SELECT/i.test(c.sql));
+		const select = calls.find(c => /^\s*SELECT \*/i.test(c.sql));
 		expect(select).toBeDefined();
 		// The payload must not appear in the SQL text...
 		expect(select!.sql).not.toContain('DROP TABLE');
@@ -81,7 +85,7 @@ describe('PostgresJobRepository unique-constraint SQL injection', () => {
 			undefined
 		);
 
-		const select = calls.find(c => /^\s*SELECT/i.test(c.sql));
+		const select = calls.find(c => /^\s*SELECT \*/i.test(c.sql));
 		expect(select).toBeDefined();
 		expect(select!.sql).toContain('data->>$');
 		expect(select!.sql).toContain('"name" = $');

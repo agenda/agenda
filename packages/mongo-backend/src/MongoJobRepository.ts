@@ -1,4 +1,6 @@
 import assert from 'node:assert';
+import { createHash } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import debug from 'debug';
 import {
 	Collection,
@@ -201,6 +203,21 @@ function upsertUpdate(
 ): UpdateFilter<MongoJobDocument> {
 	const $setOnInsert = { ...nullDefaultsFor(fields), ...extraOnInsert };
 	return Object.keys($setOnInsert).length > 0 ? { $set: fields, $setOnInsert } : { $set: fields };
+}
+
+/** How long a unique-save lock is held at most, if its owner dies before releasing it */
+const UNIQUE_LOCK_TTL_MS = 30_000;
+/** How long a save waits for another save of the same unique job before giving up */
+const UNIQUE_LOCK_WAIT_MS = 30_000;
+
+interface UniqueLockDocument {
+	_id: string;
+	owner: ObjectId;
+	expiresAt: Date;
+}
+
+function isDuplicateKeyError(error: unknown): boolean {
+	return (error as { code?: number } | null)?.code === 11000;
 }
 
 /**
@@ -817,6 +834,52 @@ export class MongoJobRepository implements JobRepository {
 	}
 
 	/**
+	 * Run `fn` while holding a lock on the job name and unique values. The lock is a document in
+	 * the `<collection>_uniqueLocks` collection (its `_id` is unique, so only one save can insert
+	 * it). A lock left behind by a crashed process expires after UNIQUE_LOCK_TTL_MS.
+	 */
+	private async withUniqueLock<T>(
+		name: string,
+		unique: Record<string, unknown>,
+		fn: () => Promise<T>
+	): Promise<T> {
+		const locks = this.collection.db.collection<UniqueLockDocument>(
+			`${this.collection.collectionName}_uniqueLocks`
+		);
+		const entries = Object.keys(unique)
+			.sort()
+			.map(key => [key, unique[key]]);
+		const _id = createHash('sha256').update(JSON.stringify([name, entries])).digest('hex');
+		const owner = new ObjectId();
+		const waitUntil = Date.now() + UNIQUE_LOCK_WAIT_MS;
+
+		for (let delay = 5; ; delay = Math.min(delay * 2, 100)) {
+			try {
+				await locks.insertOne({ _id, owner, expiresAt: new Date(Date.now() + UNIQUE_LOCK_TTL_MS) });
+				break;
+			} catch (error) {
+				if (!isDuplicateKeyError(error)) {
+					throw error;
+				}
+				// Held by another save. Clear it if its owner died without releasing it.
+				await locks.deleteOne({ _id, expiresAt: { $lte: new Date() } });
+				if (Date.now() > waitUntil) {
+					throw new Error(`timed out waiting for another save of unique job "${name}"`);
+				}
+				await sleep(delay);
+			}
+		}
+
+		try {
+			return await fn();
+		} finally {
+			await locks.deleteOne({ _id, owner }).catch(error => {
+				log('failed to release unique lock for %s', name, error);
+			});
+		}
+	}
+
+	/**
 	 * Save a job to the database (insert or update)
 	 * @param job Job parameters to save
 	 * @returns The saved job parameters with ID
@@ -901,112 +964,117 @@ export class MongoJobRepository implements JobRepository {
 			}
 
 			if (unique) {
-				// Reject server-side-eval operators before the query is built (NoSQL injection).
-				assertSafeUniqueQuery(unique);
+				// Saves with the same unique values take a short lock, so the read and write below
+				// are not interleaved with another save of the same job (duplicate inserts, debounce
+				// state computed from a stale read).
+				return await this.withUniqueLock(props.name, unique, async () => {
+					// Reject server-side-eval operators before the query is built (NoSQL injection).
+					assertSafeUniqueQuery(unique);
 
-				// Upsert based on the 'unique' query object
-				const query: Filter<MongoJobDocument> = { ...unique } as Filter<MongoJobDocument>;
-				query.name = props.name;
+					// Upsert based on the 'unique' query object
+					const query: Filter<MongoJobDocument> = { ...unique } as Filter<MongoJobDocument>;
+					query.name = props.name;
 
-				const debounce = uniqueOpts?.debounce;
+					const debounce = uniqueOpts?.debounce;
 
 
-				// Handle debounce logic
-				if (debounce) {
-					log('handling debounce with delay: %dms, strategy: %s', debounce.delay, debounce.strategy || 'trailing');
+					// Handle debounce logic
+					if (debounce) {
+						log('handling debounce with delay: %dms, strategy: %s', debounce.delay, debounce.strategy || 'trailing');
 
-					// First, check if a matching job already exists
-					const existingJob = await this.collection.findOne(query);
+						// First, check if a matching job already exists
+						const existingJob = await this.collection.findOne(query);
 
-					if (existingJob) {
-						// Job exists - apply debounce logic
-						const debounceStartedAt = existingJob.debounceStartedAt ?? now;
-						const timeSinceStart = now.getTime() - debounceStartedAt.getTime();
+						if (existingJob) {
+							// Job exists - apply debounce logic
+							const debounceStartedAt = existingJob.debounceStartedAt ?? now;
+							const timeSinceStart = now.getTime() - debounceStartedAt.getTime();
 
-						if (debounce.strategy === 'leading') {
-							// Leading: while still within the debounce window, ignore the call
-							// (keep the original nextRunAt, just update data). Once the window
-							// has elapsed, start a fresh leading edge so the job fires again.
-							const windowElapsed = timeSinceStart >= debounce.delay;
-							const leadingNextRunAt = windowElapsed ? now : existingJob.nextRunAt;
-							const leadingStartedAt = windowElapsed ? now : debounceStartedAt;
-							log(
-								windowElapsed
-									? 'leading debounce: window elapsed, starting fresh leading edge'
-									: 'leading debounce: within window, keeping original nextRunAt, updating data only'
-							);
-							const leadingUpdate: UpdateFilter<MongoJobDocument> = {
-								$set: {
-									...propsWithModifier,
-									nextRunAt: leadingNextRunAt,
-									debounceStartedAt: leadingStartedAt
+							if (debounce.strategy === 'leading') {
+								// Leading: while still within the debounce window, ignore the call
+								// (keep the original nextRunAt, just update data). Once the window
+								// has elapsed, start a fresh leading edge so the job fires again.
+								const windowElapsed = timeSinceStart >= debounce.delay;
+								const leadingNextRunAt = windowElapsed ? now : existingJob.nextRunAt;
+								const leadingStartedAt = windowElapsed ? now : debounceStartedAt;
+								log(
+									windowElapsed
+										? 'leading debounce: window elapsed, starting fresh leading edge'
+										: 'leading debounce: within window, keeping original nextRunAt, updating data only'
+								);
+								const leadingUpdate: UpdateFilter<MongoJobDocument> = {
+									$set: {
+										...propsWithModifier,
+										nextRunAt: leadingNextRunAt,
+										debounceStartedAt: leadingStartedAt
+									}
+								};
+								const result = await this.collection.findOneAndUpdate({ _id: existingJob._id }, leadingUpdate, {
+									returnDocument: 'after'
+								});
+								assert(result, 'findOneAndUpdate should return a document');
+								return computeJobObj(result);
+							}
+
+							// Trailing (default): push nextRunAt forward
+							let newNextRunAt: Date;
+
+							// Check maxWait - force execution if exceeded
+							if (debounce.maxWait && timeSinceStart >= debounce.maxWait) {
+								log('maxWait exceeded (%dms >= %dms), forcing immediate execution', timeSinceStart, debounce.maxWait);
+								newNextRunAt = now;
+								// Reset debounceStartedAt for the next cycle
+								(propsWithModifier as Partial<MongoJobDocument>).debounceStartedAt = null;
+							} else {
+								// Normal debounce: schedule for delay ms from now, but never past the
+								// maxWait deadline so the job still runs within maxWait if saves stop.
+								newNextRunAt = new Date(now.getTime() + debounce.delay);
+								if (debounce.maxWait) {
+									const deadline = debounceStartedAt.getTime() + debounce.maxWait;
+									if (newNextRunAt.getTime() > deadline) {
+										newNextRunAt = new Date(deadline);
+									}
 								}
-							};
-							const result = await this.collection.findOneAndUpdate(query, leadingUpdate, {
+								(propsWithModifier as Partial<MongoJobDocument>).debounceStartedAt = debounceStartedAt;
+								log('trailing debounce: rescheduling to %s', newNextRunAt.toISOString());
+							}
+
+							(propsWithModifier as Partial<MongoJobDocument>).nextRunAt = newNextRunAt;
+
+							const result = await this.collection.findOneAndUpdate({ _id: existingJob._id }, { $set: propsWithModifier }, {
 								returnDocument: 'after'
 							});
 							assert(result, 'findOneAndUpdate should return a document');
 							return computeJobObj(result);
 						}
 
-						// Trailing (default): push nextRunAt forward
-						let newNextRunAt: Date;
-
-						// Check maxWait - force execution if exceeded
-						if (debounce.maxWait && timeSinceStart >= debounce.maxWait) {
-							log('maxWait exceeded (%dms >= %dms), forcing immediate execution', timeSinceStart, debounce.maxWait);
-							newNextRunAt = now;
-							// Reset debounceStartedAt for the next cycle
-							(propsWithModifier as Partial<MongoJobDocument>).debounceStartedAt = null;
+						// No existing job - this is a new job
+						if (debounce.strategy === 'leading') {
+							// Leading: execute immediately (keep nextRunAt as-is)
+							log('leading debounce: new job, executing immediately');
+							(propsWithModifier as Partial<MongoJobDocument>).debounceStartedAt = now;
 						} else {
-							// Normal debounce: schedule for delay ms from now, but never past the
-							// maxWait deadline so the job still runs within maxWait if saves stop.
-							newNextRunAt = new Date(now.getTime() + debounce.delay);
-							if (debounce.maxWait) {
-								const deadline = debounceStartedAt.getTime() + debounce.maxWait;
-								if (newNextRunAt.getTime() > deadline) {
-									newNextRunAt = new Date(deadline);
-								}
-							}
-							(propsWithModifier as Partial<MongoJobDocument>).debounceStartedAt = debounceStartedAt;
-							log('trailing debounce: rescheduling to %s', newNextRunAt.toISOString());
+							// Trailing: schedule after delay, but never past the maxWait deadline
+							const newNextRunAt = new Date(now.getTime() + (debounce.maxWait ? Math.min(debounce.delay, debounce.maxWait) : debounce.delay));
+							(propsWithModifier as Partial<MongoJobDocument>).nextRunAt = newNextRunAt;
+							(propsWithModifier as Partial<MongoJobDocument>).debounceStartedAt = now;
+							log('trailing debounce: new job, scheduling for %s', newNextRunAt.toISOString());
 						}
-
-						(propsWithModifier as Partial<MongoJobDocument>).nextRunAt = newNextRunAt;
-
-						const result = await this.collection.findOneAndUpdate(query, { $set: propsWithModifier }, {
-							returnDocument: 'after'
-						});
-						assert(result, 'findOneAndUpdate should return a document');
-						return computeJobObj(result);
 					}
 
-					// No existing job - this is a new job
-					if (debounce.strategy === 'leading') {
-						// Leading: execute immediately (keep nextRunAt as-is)
-						log('leading debounce: new job, executing immediately');
-						(propsWithModifier as Partial<MongoJobDocument>).debounceStartedAt = now;
-					} else {
-						// Trailing: schedule after delay, but never past the maxWait deadline
-						const newNextRunAt = new Date(now.getTime() + (debounce.maxWait ? Math.min(debounce.delay, debounce.maxWait) : debounce.delay));
-						(propsWithModifier as Partial<MongoJobDocument>).nextRunAt = newNextRunAt;
-						(propsWithModifier as Partial<MongoJobDocument>).debounceStartedAt = now;
-						log('trailing debounce: new job, scheduling for %s', newNextRunAt.toISOString());
-					}
-				}
+					const update: UpdateFilter<MongoJobDocument> =
+						uniqueOpts?.insertOnly && !debounce
+							? { $setOnInsert: { ...nullDefaultsFor(propsWithModifier), ...propsWithModifier } }
+							: upsertUpdate(propsWithModifier);
 
-				const update: UpdateFilter<MongoJobDocument> =
-					uniqueOpts?.insertOnly && !debounce
-						? { $setOnInsert: { ...nullDefaultsFor(propsWithModifier), ...propsWithModifier } }
-						: upsertUpdate(propsWithModifier);
-
-				log('calling findOneAndUpdate() with unique object as query: \n%O', query);
-				const result = await this.collection.findOneAndUpdate(query, update, {
-					upsert: true,
-					returnDocument: 'after'
+					log('calling findOneAndUpdate() with unique object as query: \n%O', query);
+					const result = await this.collection.findOneAndUpdate(query, update, {
+						upsert: true,
+						returnDocument: 'after'
+					});
+					assert(result, 'findOneAndUpdate with upsert should always return a document');
+					return computeJobObj(result);
 				});
-				assert(result, 'findOneAndUpdate with upsert should always return a document');
-				return computeJobObj(result);
 			}
 
 			// Insert new job

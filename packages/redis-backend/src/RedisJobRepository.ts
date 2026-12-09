@@ -1,6 +1,7 @@
 import debug from 'debug';
 import { Redis } from 'ioredis';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { toJobId, computeJobState } from 'agenda';
 import type {
 	JobRepository,
@@ -19,6 +20,18 @@ import type {
 import type { RedisBackendConfig, RedisJobData } from './types.js';
 
 const log = debug('agenda:redis:repository');
+
+/** How long a unique-save lock is held at most, if its owner dies before releasing it */
+const UNIQUE_LOCK_TTL_MS = 30_000;
+/** How long a save waits for another save of the same unique job before giving up */
+const UNIQUE_LOCK_WAIT_MS = 30_000;
+/** Deletes the lock only if it is still held by the given token */
+const RELEASE_LOCK_SCRIPT = `
+if redis.call('get', KEYS[1]) == ARGV[1] then
+	return redis.call('del', KEYS[1])
+end
+return 0
+`;
 
 /**
  * Recursively check whether `stored` contains every key/value of `filter`.
@@ -1116,158 +1129,172 @@ export class RedisJobRepository implements JobRepository {
 
 		// Handle unique constraint
 		if (unique) {
-			log('calling upsert with unique constraint');
+			// Saves with the same unique values take a short lock, so finding the matching job and
+			// writing it are not interleaved with another save of the same job (duplicate inserts,
+			// debounce state computed from a stale read).
+			return this.withUniqueLock(props.name, unique, async () => {
+				log('calling upsert with unique constraint');
 
-			const debounce = uniqueOpts?.debounce;
-			const now = new Date();
-			const nowIso = now.toISOString();
+				const debounce = uniqueOpts?.debounce;
+				const now = new Date();
+				const nowIso = now.toISOString();
 
-			// Build query to find existing job
-			const allIds = await this.redis.smembers(this.key(`jobs:by_name:${props.name}`));
+				// Build query to find existing job
+				const allIds = await this.redis.smembers(this.key(`jobs:by_name:${props.name}`));
 
-			for (const jobId of allIds) {
-				const jobData = await this.redis.hgetall(this.key(`job:${jobId}`));
-				if (!jobData || Object.keys(jobData).length === 0) continue;
+				for (const jobId of allIds) {
+					const jobData = await this.redis.hgetall(this.key(`job:${jobId}`));
+					if (!jobData || Object.keys(jobData).length === 0) continue;
 
-				let matches = true;
-				for (const [key, value] of Object.entries(unique)) {
-					if (key.startsWith('data.')) {
-						const dataPath = key.substring(5);
-						const data = JSON.parse(jobData.data || '{}');
-						if (data[dataPath] !== value) {
-							matches = false;
-							break;
-						}
-					} else {
-						const fieldMap: Record<string, string> = {
-							nextRunAt: 'nextRunAt',
-							priority: 'priority',
-							type: 'type'
-						};
-						const field = fieldMap[key] || key;
-						if (jobData[field] !== String(value)) {
-							matches = false;
-							break;
-						}
-					}
-				}
-
-				if (matches) {
-					if (uniqueOpts?.insertOnly && !debounce) {
-						return this.hashToJob<DATA>(jobData);
-					}
-
-					// Determine nextRunAt and debounceStartedAt for update
-					let nextRunAt: string = props.nextRunAt?.toISOString() || 'null';
-					let debounceStartedAt: string = 'null';
-
-					if (debounce) {
-						log('handling debounce with delay: %dms, strategy: %s', debounce.delay, debounce.strategy || 'trailing');
-
-						const existingDebounceStartedAt = jobData.debounceStartedAt && jobData.debounceStartedAt !== 'null'
-							? new Date(jobData.debounceStartedAt)
-							: now;
-						const timeSinceStart = now.getTime() - existingDebounceStartedAt.getTime();
-
-						if (debounce.strategy === 'leading') {
-							// Leading: while still within the debounce window, ignore the call
-							// (keep the original nextRunAt). Once the window has elapsed, start a
-							// fresh leading edge so the job fires again.
-							if (timeSinceStart >= debounce.delay) {
-								log('leading debounce: window elapsed, starting fresh leading edge');
-								nextRunAt = nowIso;
-								debounceStartedAt = now.toISOString();
-							} else {
-								log('leading debounce: within window, keeping original nextRunAt, updating data only');
-								nextRunAt = jobData.nextRunAt || 'null';
-								debounceStartedAt = existingDebounceStartedAt.toISOString();
+					let matches = true;
+					for (const [key, value] of Object.entries(unique)) {
+						if (key.startsWith('data.')) {
+							const dataPath = key.substring(5);
+							const data = JSON.parse(jobData.data || '{}');
+							if (data[dataPath] !== value) {
+								matches = false;
+								break;
 							}
 						} else {
-							// Trailing (default): push nextRunAt forward
-							if (debounce.maxWait && timeSinceStart >= debounce.maxWait) {
-								log('maxWait exceeded (%dms >= %dms), forcing immediate execution', timeSinceStart, debounce.maxWait);
-								nextRunAt = nowIso;
-								debounceStartedAt = 'null'; // Reset for next cycle
-							} else {
-								// Schedule for delay ms from now, but never past the maxWait deadline
-								// so the job still runs within maxWait if saves stop.
-								const newNextRunAt = new Date(now.getTime() + debounce.delay);
-								if (debounce.maxWait) {
-									const deadline = existingDebounceStartedAt.getTime() + debounce.maxWait;
-									if (newNextRunAt.getTime() > deadline) {
-										newNextRunAt.setTime(deadline);
-									}
-								}
-								nextRunAt = newNextRunAt.toISOString();
-								debounceStartedAt = existingDebounceStartedAt.toISOString();
-								log('trailing debounce: rescheduling to %s', nextRunAt);
+							const fieldMap: Record<string, string> = {
+								nextRunAt: 'nextRunAt',
+								priority: 'priority',
+								type: 'type'
+							};
+							const field = fieldMap[key] || key;
+							if (jobData[field] !== String(value)) {
+								matches = false;
+								break;
 							}
 						}
 					}
 
-					// Update existing job
-					const updates: Record<string, string> = {
-						priority: String(props.priority ?? 0),
+					if (matches) {
+						if (uniqueOpts?.insertOnly && !debounce) {
+							return this.hashToJob<DATA>(jobData);
+						}
+
+						// Determine nextRunAt and debounceStartedAt for update
+						let nextRunAt: string = props.nextRunAt?.toISOString() || 'null';
+						let debounceStartedAt: string = 'null';
+
+						if (debounce) {
+							log('handling debounce with delay: %dms, strategy: %s', debounce.delay, debounce.strategy || 'trailing');
+
+							const existingDebounceStartedAt = jobData.debounceStartedAt && jobData.debounceStartedAt !== 'null'
+								? new Date(jobData.debounceStartedAt)
+								: now;
+							const timeSinceStart = now.getTime() - existingDebounceStartedAt.getTime();
+
+							if (debounce.strategy === 'leading') {
+								// Leading: while still within the debounce window, ignore the call
+								// (keep the original nextRunAt). Once the window has elapsed, start a
+								// fresh leading edge so the job fires again.
+								if (timeSinceStart >= debounce.delay) {
+									log('leading debounce: window elapsed, starting fresh leading edge');
+									nextRunAt = nowIso;
+									debounceStartedAt = now.toISOString();
+								} else {
+									log('leading debounce: within window, keeping original nextRunAt, updating data only');
+									nextRunAt = jobData.nextRunAt || 'null';
+									debounceStartedAt = existingDebounceStartedAt.toISOString();
+								}
+							} else {
+								// Trailing (default): push nextRunAt forward
+								if (debounce.maxWait && timeSinceStart >= debounce.maxWait) {
+									log('maxWait exceeded (%dms >= %dms), forcing immediate execution', timeSinceStart, debounce.maxWait);
+									nextRunAt = nowIso;
+									debounceStartedAt = 'null'; // Reset for next cycle
+								} else {
+									// Schedule for delay ms from now, but never past the maxWait deadline
+									// so the job still runs within maxWait if saves stop.
+									const newNextRunAt = new Date(now.getTime() + debounce.delay);
+									if (debounce.maxWait) {
+										const deadline = existingDebounceStartedAt.getTime() + debounce.maxWait;
+										if (newNextRunAt.getTime() > deadline) {
+											newNextRunAt.setTime(deadline);
+										}
+									}
+									nextRunAt = newNextRunAt.toISOString();
+									debounceStartedAt = existingDebounceStartedAt.toISOString();
+									log('trailing debounce: rescheduling to %s', nextRunAt);
+								}
+							}
+						}
+
+						// Update existing job
+						const updates: Record<string, string> = {
+							priority: String(props.priority ?? 0),
+							nextRunAt,
+							type: props.type || 'normal',
+							repeatTimezone: props.repeatTimezone ?? 'null',
+							repeatInterval: props.repeatInterval !== undefined ? String(props.repeatInterval) : 'null',
+							data: JSON.stringify(props.data ?? {}),
+							repeatAt: props.repeatAt ?? 'null',
+							disabled: String(props.disabled ?? false),
+							lastModifiedBy: options?.lastModifiedBy ?? 'null',
+							debounceStartedAt,
+							startDate: props.startDate?.toISOString() || 'null',
+							endDate: props.endDate?.toISOString() || 'null',
+							skipDays: props.skipDays ? JSON.stringify(props.skipDays) : 'null',
+							updatedAt: nowIso
+						};
+
+						await this.redis.hset(this.key(`job:${jobId}`), updates);
+
+						const parsedNextRunAt = nextRunAt !== 'null' ? new Date(nextRunAt) : null;
+						const score = this.getJobScore(parsedNextRunAt, props.priority ?? 0);
+						await this.redis.zadd(this.key('jobs:by_next_run_at'), score, jobId);
+
+						const updatedData = await this.redis.hgetall(this.key(`job:${jobId}`));
+						return this.hashToJob<DATA>(updatedData);
+					}
+				}
+
+				// No existing record - insert new job with debounce handling
+				if (debounce) {
+					let nextRunAt: Date | null = props.nextRunAt || null;
+					const debounceStartedAt: Date = now;
+
+					if (debounce.strategy === 'leading') {
+						// Leading: execute immediately (keep nextRunAt as-is)
+						log('leading debounce: new job, executing immediately');
+					} else {
+						// Trailing: schedule after delay, but never past the maxWait deadline
+						nextRunAt = new Date(now.getTime() + (debounce.maxWait ? Math.min(debounce.delay, debounce.maxWait) : debounce.delay));
+						log('trailing debounce: new job, scheduling for %s', nextRunAt.toISOString());
+					}
+
+					const newId = randomUUID();
+					const jobWithDebounce = {
+						...props,
 						nextRunAt,
-						type: props.type || 'normal',
-						repeatTimezone: props.repeatTimezone ?? 'null',
-						repeatInterval: props.repeatInterval !== undefined ? String(props.repeatInterval) : 'null',
-						data: JSON.stringify(props.data ?? {}),
-						repeatAt: props.repeatAt ?? 'null',
-						disabled: String(props.disabled ?? false),
-						lastModifiedBy: options?.lastModifiedBy ?? 'null',
-						debounceStartedAt,
-						startDate: props.startDate?.toISOString() || 'null',
-						endDate: props.endDate?.toISOString() || 'null',
-						skipDays: props.skipDays ? JSON.stringify(props.skipDays) : 'null',
-						updatedAt: nowIso
-					};
+						debounceStartedAt
+					} as JobParameters<DATA>;
+					const hashData = this.jobToHash(jobWithDebounce, newId, options?.lastModifiedBy);
 
-					await this.redis.hset(this.key(`job:${jobId}`), updates);
+					await this.redis.hset(this.key(`job:${newId}`), hashData as unknown as Record<string, string>);
+					await this.redis.sadd(this.key('jobs:all'), newId);
+					await this.redis.sadd(this.key(`jobs:by_name:${props.name}`), newId);
 
-					const parsedNextRunAt = nextRunAt !== 'null' ? new Date(nextRunAt) : null;
-					const score = this.getJobScore(parsedNextRunAt, props.priority ?? 0);
-					await this.redis.zadd(this.key('jobs:by_next_run_at'), score, jobId);
+					const score = this.getJobScore(nextRunAt, props.priority ?? 0);
+					await this.redis.zadd(this.key('jobs:by_next_run_at'), score, newId);
 
-					const updatedData = await this.redis.hgetall(this.key(`job:${jobId}`));
-					return this.hashToJob<DATA>(updatedData);
-				}
-			}
-
-			// No existing record - insert new job with debounce handling
-			if (debounce) {
-				let nextRunAt: Date | null = props.nextRunAt || null;
-				const debounceStartedAt: Date = now;
-
-				if (debounce.strategy === 'leading') {
-					// Leading: execute immediately (keep nextRunAt as-is)
-					log('leading debounce: new job, executing immediately');
-				} else {
-					// Trailing: schedule after delay, but never past the maxWait deadline
-					nextRunAt = new Date(now.getTime() + (debounce.maxWait ? Math.min(debounce.delay, debounce.maxWait) : debounce.delay));
-					log('trailing debounce: new job, scheduling for %s', nextRunAt.toISOString());
+					const savedData = await this.redis.hgetall(this.key(`job:${newId}`));
+					return this.hashToJob<DATA>(savedData);
 				}
 
-				const newId = randomUUID();
-				const jobWithDebounce = {
-					...props,
-					nextRunAt,
-					debounceStartedAt
-				} as JobParameters<DATA>;
-				const hashData = this.jobToHash(jobWithDebounce, newId, options?.lastModifiedBy);
-
-				await this.redis.hset(this.key(`job:${newId}`), hashData as unknown as Record<string, string>);
-				await this.redis.sadd(this.key('jobs:all'), newId);
-				await this.redis.sadd(this.key(`jobs:by_name:${props.name}`), newId);
-
-				const score = this.getJobScore(nextRunAt, props.priority ?? 0);
-				await this.redis.zadd(this.key('jobs:by_next_run_at'), score, newId);
-
-				const savedData = await this.redis.hgetall(this.key(`job:${newId}`));
-				return this.hashToJob<DATA>(savedData);
-			}
+				return this.insertJob<DATA>(props, options);
+			});
 		}
 
+		return this.insertJob<DATA>(props, options);
+	}
+
+	private async insertJob<DATA = unknown>(
+		props: Omit<JobParameters<DATA>, '_id' | 'unique' | 'uniqueOpts'>,
+		options: JobRepositoryOptions | undefined
+	): Promise<JobParameters<DATA>> {
 		// Insert new job
 		log('inserting new job');
 		const newId = randomUUID();
@@ -1282,5 +1309,41 @@ export class RedisJobRepository implements JobRepository {
 
 		const savedData = await this.redis.hgetall(this.key(`job:${newId}`));
 		return this.hashToJob<DATA>(savedData);
+	}
+
+	/**
+	 * Run `fn` while holding a lock on the job name and unique values (`SET NX PX`). A lock left
+	 * behind by a crashed process expires after UNIQUE_LOCK_TTL_MS.
+	 */
+	private async withUniqueLock<T>(
+		name: string,
+		unique: Record<string, unknown>,
+		fn: () => Promise<T>
+	): Promise<T> {
+		const entries = Object.keys(unique)
+			.sort()
+			.map(key => [key, unique[key]]);
+		const hash = createHash('sha256').update(JSON.stringify([name, entries])).digest('hex');
+		const lockKey = this.key(`lock:unique:${hash}`);
+		const token = randomUUID();
+		const waitUntil = Date.now() + UNIQUE_LOCK_WAIT_MS;
+
+		for (let delay = 5; ; delay = Math.min(delay * 2, 100)) {
+			if (await this.redis.set(lockKey, token, 'PX', UNIQUE_LOCK_TTL_MS, 'NX')) {
+				break;
+			}
+			if (Date.now() > waitUntil) {
+				throw new Error(`timed out waiting for another save of unique job "${name}"`);
+			}
+			await sleep(delay);
+		}
+
+		try {
+			return await fn();
+		} finally {
+			await this.redis.eval(RELEASE_LOCK_SCRIPT, 1, lockKey, token).catch(error => {
+				log('failed to release unique lock for %s', name, error);
+			});
+		}
 	}
 }

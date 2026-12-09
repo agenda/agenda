@@ -29,6 +29,17 @@ import {
 const log = debug('agenda:postgres:repository');
 
 /**
+ * Key for the advisory lock that serializes saves of jobs with the same name and unique values.
+ * Values are compared the way the unique query compares them (data paths as text).
+ */
+function uniqueLockKey(tableName: string, name: string, unique: Record<string, unknown>): string {
+	const entries = Object.keys(unique)
+		.sort()
+		.map(key => [key, key.startsWith('data.') ? String(unique[key]) : unique[key]]);
+	return JSON.stringify([tableName, name, entries]);
+}
+
+/**
  * Columns that may be referenced directly (i.e. not via a `data.` JSON path) in a
  * `unique` constraint. SQL identifiers cannot be passed as bound parameters, so a
  * caller-supplied key is validated against this allowlist before it is ever placed
@@ -794,189 +805,247 @@ export class PostgresJobRepository implements JobRepository {
 
 		// Handle unique constraint
 		if (unique) {
-			log('calling upsert with unique constraint');
+			return this.saveUniqueJob(props, unique, uniqueOpts, options);
+		}
 
-			const debounce = uniqueOpts?.debounce;
-			const now = new Date();
+		return this.insertJob(this.pool, props, options);
+	}
 
-			// Build conditions from unique object
-			const conditions: string[] = ['name = $1'];
-			const params: unknown[] = [props.name];
-			let paramIndex = 2;
-
-			for (const [key, value] of Object.entries(unique)) {
-				if (key.startsWith('data.')) {
-					// Handle data sub-paths like 'data.userId'. The JSON path is a value,
-					// so it is bound as a parameter rather than interpolated into the SQL.
-					const dataPath = key.substring(5);
-					conditions.push(`data->>$${paramIndex++} = $${paramIndex++}`);
-					params.push(dataPath, String(value));
-				} else {
-					// Direct column (snake_case conversion). The column name is an SQL
-					// identifier and cannot be parameterized, so it is validated against a
-					// fixed allowlist to prevent SQL injection via the unique key.
-					const columnName = key.replace(/([A-Z])/g, '_$1').toLowerCase();
-					if (!UNIQUE_QUERYABLE_COLUMNS.has(columnName)) {
-						throw new Error(`Invalid unique constraint field: "${key}"`);
-					}
-					conditions.push(`"${columnName}" = $${paramIndex++}`);
-					params.push(value);
-				}
-			}
-
-			// Check if record exists
-			const existingResult = await this.pool.query<PostgresJobRow>(
-				`SELECT * FROM "${this.tableName}" WHERE ${conditions.join(' AND ')} LIMIT 1`,
-				params
+	/**
+	 * Save a job that has a `unique()` constraint: update the job matching the unique query, or
+	 * insert one if none exists. The read and the write run in one transaction that holds an
+	 * advisory lock on the job name and unique values, so concurrent saves with the same unique
+	 * values run one after another: they neither insert duplicates nor compute debounce state
+	 * from a stale read.
+	 */
+	private async saveUniqueJob<DATA = unknown>(
+		props: Omit<JobParameters<DATA>, '_id' | 'unique' | 'uniqueOpts'>,
+		unique: NonNullable<JobParameters<DATA>['unique']>,
+		uniqueOpts: JobParameters<DATA>['uniqueOpts'],
+		options: JobRepositoryOptions | undefined
+	): Promise<JobParameters<DATA>> {
+		const client = await this.pool.connect();
+		let releaseError: Error | undefined;
+		try {
+			await client.query('BEGIN');
+			// Two 32-bit halves of a hash, so unrelated unique keys rarely share a lock. A shared
+			// lock would only serialize those saves, never break them.
+			await client.query(
+				'SELECT pg_advisory_xact_lock(hashtext($1), hashtext(reverse($1)))',
+				[uniqueLockKey(this.tableName, props.name, unique)]
 			);
+			const saved = await this.upsertUniqueJob(client, props, unique, uniqueOpts, options);
+			await client.query('COMMIT');
+			return saved;
+		} catch (error) {
+			await client.query('ROLLBACK').catch((rollbackError: Error) => {
+				// The connection is unusable: drop it instead of returning it to the pool.
+				releaseError = rollbackError;
+			});
+			throw error;
+		} finally {
+			client.release(releaseError);
+		}
+	}
 
-			if (existingResult.rows.length > 0) {
-				const existingRow = existingResult.rows[0];
+	private async upsertUniqueJob<DATA = unknown>(
+		db: PoolClient,
+		props: Omit<JobParameters<DATA>, '_id' | 'unique' | 'uniqueOpts'>,
+		unique: NonNullable<JobParameters<DATA>['unique']>,
+		uniqueOpts: JobParameters<DATA>['uniqueOpts'],
+		options: JobRepositoryOptions | undefined
+	): Promise<JobParameters<DATA>> {
+		log('calling upsert with unique constraint');
 
-				// Record exists - handle debounce or insertOnly
-				if (uniqueOpts?.insertOnly && !debounce) {
-					// Return existing record without update
-					return this.rowToJob<DATA>(existingRow);
+		const debounce = uniqueOpts?.debounce;
+		const now = new Date();
+
+		// Build conditions from unique object
+		const conditions: string[] = ['name = $1'];
+		const params: unknown[] = [props.name];
+		let paramIndex = 2;
+
+		for (const [key, value] of Object.entries(unique)) {
+			if (key.startsWith('data.')) {
+				// Handle data sub-paths like 'data.userId'. The JSON path is a value,
+				// so it is bound as a parameter rather than interpolated into the SQL.
+				const dataPath = key.substring(5);
+				conditions.push(`data->>$${paramIndex++} = $${paramIndex++}`);
+				params.push(dataPath, String(value));
+			} else {
+				// Direct column (snake_case conversion). The column name is an SQL
+				// identifier and cannot be parameterized, so it is validated against a
+				// fixed allowlist to prevent SQL injection via the unique key.
+				const columnName = key.replace(/([A-Z])/g, '_$1').toLowerCase();
+				if (!UNIQUE_QUERYABLE_COLUMNS.has(columnName)) {
+					throw new Error(`Invalid unique constraint field: "${key}"`);
 				}
-
-				// Determine nextRunAt and debounceStartedAt for update
-				let nextRunAt: Date | null = props.nextRunAt || null;
-				let debounceStartedAt: Date | null = null;
-
-				if (debounce) {
-					log('handling debounce with delay: %dms, strategy: %s', debounce.delay, debounce.strategy || 'trailing');
-
-					const existingDebounceStartedAt = existingRow.debounce_started_at ?? now;
-					const timeSinceStart = now.getTime() - existingDebounceStartedAt.getTime();
-
-					if (debounce.strategy === 'leading') {
-						// Leading: while still within the debounce window, ignore the call
-						// (keep the original nextRunAt). Once the window has elapsed, start a
-						// fresh leading edge so the job fires again.
-						if (timeSinceStart >= debounce.delay) {
-							log('leading debounce: window elapsed, starting fresh leading edge');
-							nextRunAt = now;
-							debounceStartedAt = now;
-						} else {
-							log('leading debounce: within window, keeping original nextRunAt, updating data only');
-							nextRunAt = existingRow.next_run_at;
-							debounceStartedAt = existingDebounceStartedAt;
-						}
-					} else {
-						// Trailing (default): push nextRunAt forward
-						if (debounce.maxWait && timeSinceStart >= debounce.maxWait) {
-							log('maxWait exceeded (%dms >= %dms), forcing immediate execution', timeSinceStart, debounce.maxWait);
-							nextRunAt = now;
-							debounceStartedAt = null; // Reset for next cycle
-						} else {
-							// Schedule for delay ms from now, but never past the maxWait deadline
-							// so the job still runs within maxWait if saves stop.
-							nextRunAt = new Date(now.getTime() + debounce.delay);
-							if (debounce.maxWait) {
-								const deadline = existingDebounceStartedAt.getTime() + debounce.maxWait;
-								if (nextRunAt.getTime() > deadline) {
-									nextRunAt = new Date(deadline);
-								}
-							}
-							debounceStartedAt = existingDebounceStartedAt;
-							log('trailing debounce: rescheduling to %s', nextRunAt.toISOString());
-						}
-					}
-				}
-
-				// Update only the record found above. Other rows can match the unique
-				// query, such as completed jobs that are still in the table.
-				const updateResult = await this.pool.query<PostgresJobRow>(
-					`UPDATE "${this.tableName}"
-					 SET priority = $1,
-						 next_run_at = $2,
-						 type = $3,
-						 repeat_timezone = $4,
-						 repeat_interval = $5,
-						 data = $6,
-						 repeat_at = $7,
-						 disabled = $8,
-						 fork = $9,
-						 last_modified_by = $10,
-						 debounce_started_at = $11,
-						 start_date = $12,
-						 end_date = $13,
-						 skip_days = $14
-					 WHERE id = $15
-					 RETURNING *`,
-					[
-						props.priority,
-						nextRunAt,
-						props.type,
-						props.repeatTimezone || null,
-						props.repeatInterval || null,
-						JSON.stringify(props.data),
-						props.repeatAt || null,
-						props.disabled || false,
-						props.fork || false,
-						options?.lastModifiedBy || null,
-						debounceStartedAt,
-						props.startDate || null,
-						props.endDate || null,
-						props.skipDays ? JSON.stringify(props.skipDays) : null,
-						existingRow.id
-					]
-				);
-
-				return this.rowToJob<DATA>(updateResult.rows[0]);
-			}
-
-			// No existing record - insert new job with debounce handling
-			if (debounce) {
-				let nextRunAt: Date | null = props.nextRunAt || null;
-				const debounceStartedAt: Date | null = now;
-
-				if (debounce.strategy === 'leading') {
-					// Leading: execute immediately (keep nextRunAt as-is)
-					log('leading debounce: new job, executing immediately');
-				} else {
-					// Trailing: schedule after delay, but never past the maxWait deadline
-					nextRunAt = new Date(now.getTime() + (debounce.maxWait ? Math.min(debounce.delay, debounce.maxWait) : debounce.delay));
-					log('trailing debounce: new job, scheduling for %s', nextRunAt.toISOString());
-				}
-
-				const result = await this.pool.query<PostgresJobRow>(
-					`INSERT INTO "${this.tableName}" (
-						name, priority, next_run_at, type, repeat_timezone,
-						repeat_interval, data, repeat_at, disabled, fork, last_modified_by, debounce_started_at,
-						start_date, end_date, skip_days,
-						fail_reason, fail_count, failed_at
-					 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
-					 RETURNING *`,
-					[
-						props.name,
-						props.priority,
-						nextRunAt,
-						props.type,
-						props.repeatTimezone || null,
-						props.repeatInterval || null,
-						JSON.stringify(props.data),
-						props.repeatAt || null,
-						props.disabled || false,
-						props.fork || false,
-						options?.lastModifiedBy || null,
-						debounceStartedAt,
-						props.startDate || null,
-						props.endDate || null,
-						props.skipDays ? JSON.stringify(props.skipDays) : null,
-						props.failReason ?? null,
-						props.failCount ?? null,
-						props.failedAt || null
-					]
-				);
-
-				return this.rowToJob<DATA>(result.rows[0]);
+				conditions.push(`"${columnName}" = $${paramIndex++}`);
+				params.push(value);
 			}
 		}
 
+		// Check if record exists
+		const existingResult = await db.query<PostgresJobRow>(
+			`SELECT * FROM "${this.tableName}" WHERE ${conditions.join(' AND ')} LIMIT 1`,
+			params
+		);
+
+		if (existingResult.rows.length > 0) {
+			const existingRow = existingResult.rows[0];
+
+			// Record exists - handle debounce or insertOnly
+			if (uniqueOpts?.insertOnly && !debounce) {
+				// Return existing record without update
+				return this.rowToJob<DATA>(existingRow);
+			}
+
+			// Determine nextRunAt and debounceStartedAt for update
+			let nextRunAt: Date | null = props.nextRunAt || null;
+			let debounceStartedAt: Date | null = null;
+
+			if (debounce) {
+				log('handling debounce with delay: %dms, strategy: %s', debounce.delay, debounce.strategy || 'trailing');
+
+				const existingDebounceStartedAt = existingRow.debounce_started_at ?? now;
+				const timeSinceStart = now.getTime() - existingDebounceStartedAt.getTime();
+
+				if (debounce.strategy === 'leading') {
+					// Leading: while still within the debounce window, ignore the call
+					// (keep the original nextRunAt). Once the window has elapsed, start a
+					// fresh leading edge so the job fires again.
+					if (timeSinceStart >= debounce.delay) {
+						log('leading debounce: window elapsed, starting fresh leading edge');
+						nextRunAt = now;
+						debounceStartedAt = now;
+					} else {
+						log('leading debounce: within window, keeping original nextRunAt, updating data only');
+						nextRunAt = existingRow.next_run_at;
+						debounceStartedAt = existingDebounceStartedAt;
+					}
+				} else {
+					// Trailing (default): push nextRunAt forward
+					if (debounce.maxWait && timeSinceStart >= debounce.maxWait) {
+						log('maxWait exceeded (%dms >= %dms), forcing immediate execution', timeSinceStart, debounce.maxWait);
+						nextRunAt = now;
+						debounceStartedAt = null; // Reset for next cycle
+					} else {
+						// Schedule for delay ms from now, but never past the maxWait deadline
+						// so the job still runs within maxWait if saves stop.
+						nextRunAt = new Date(now.getTime() + debounce.delay);
+						if (debounce.maxWait) {
+							const deadline = existingDebounceStartedAt.getTime() + debounce.maxWait;
+							if (nextRunAt.getTime() > deadline) {
+								nextRunAt = new Date(deadline);
+							}
+						}
+						debounceStartedAt = existingDebounceStartedAt;
+						log('trailing debounce: rescheduling to %s', nextRunAt.toISOString());
+					}
+				}
+			}
+
+			// Update only the record found above. Other rows can match the unique
+			// query, such as completed jobs that are still in the table.
+			const updateResult = await db.query<PostgresJobRow>(
+				`UPDATE "${this.tableName}"
+				 SET priority = $1,
+					 next_run_at = $2,
+					 type = $3,
+					 repeat_timezone = $4,
+					 repeat_interval = $5,
+					 data = $6,
+					 repeat_at = $7,
+					 disabled = $8,
+					 fork = $9,
+					 last_modified_by = $10,
+					 debounce_started_at = $11,
+					 start_date = $12,
+					 end_date = $13,
+					 skip_days = $14
+				 WHERE id = $15
+				 RETURNING *`,
+				[
+					props.priority,
+					nextRunAt,
+					props.type,
+					props.repeatTimezone || null,
+					props.repeatInterval || null,
+					JSON.stringify(props.data),
+					props.repeatAt || null,
+					props.disabled || false,
+					props.fork || false,
+					options?.lastModifiedBy || null,
+					debounceStartedAt,
+					props.startDate || null,
+					props.endDate || null,
+					props.skipDays ? JSON.stringify(props.skipDays) : null,
+					existingRow.id
+				]
+			);
+
+			return this.rowToJob<DATA>(updateResult.rows[0]);
+		}
+
+		// No existing record - insert new job with debounce handling
+		if (debounce) {
+			let nextRunAt: Date | null = props.nextRunAt || null;
+			const debounceStartedAt: Date | null = now;
+
+			if (debounce.strategy === 'leading') {
+				// Leading: execute immediately (keep nextRunAt as-is)
+				log('leading debounce: new job, executing immediately');
+			} else {
+				// Trailing: schedule after delay, but never past the maxWait deadline
+				nextRunAt = new Date(now.getTime() + (debounce.maxWait ? Math.min(debounce.delay, debounce.maxWait) : debounce.delay));
+				log('trailing debounce: new job, scheduling for %s', nextRunAt.toISOString());
+			}
+
+			const result = await db.query<PostgresJobRow>(
+				`INSERT INTO "${this.tableName}" (
+					name, priority, next_run_at, type, repeat_timezone,
+					repeat_interval, data, repeat_at, disabled, fork, last_modified_by, debounce_started_at,
+					start_date, end_date, skip_days,
+					fail_reason, fail_count, failed_at
+				 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+				 RETURNING *`,
+				[
+					props.name,
+					props.priority,
+					nextRunAt,
+					props.type,
+					props.repeatTimezone || null,
+					props.repeatInterval || null,
+					JSON.stringify(props.data),
+					props.repeatAt || null,
+					props.disabled || false,
+					props.fork || false,
+					options?.lastModifiedBy || null,
+					debounceStartedAt,
+					props.startDate || null,
+					props.endDate || null,
+					props.skipDays ? JSON.stringify(props.skipDays) : null,
+					props.failReason ?? null,
+					props.failCount ?? null,
+					props.failedAt || null
+				]
+			);
+
+			return this.rowToJob<DATA>(result.rows[0]);
+		}
+
+		// No existing record and no debounce: insert a new job
+		return this.insertJob(db, props, options);
+	}
+
+	private async insertJob<DATA = unknown>(
+		db: Pool | PoolClient,
+		props: Omit<JobParameters<DATA>, '_id' | 'unique' | 'uniqueOpts'>,
+		options: JobRepositoryOptions | undefined
+	): Promise<JobParameters<DATA>> {
 		// Insert new job
 		log('inserting new job');
-		const result = await this.pool.query<PostgresJobRow>(
+		const result = await db.query<PostgresJobRow>(
 			`INSERT INTO "${this.tableName}" (
 				name, priority, next_run_at, type, repeat_timezone,
 				repeat_interval, data, repeat_at, disabled, fork, last_modified_by,
