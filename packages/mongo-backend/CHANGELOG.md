@@ -1,5 +1,21 @@
 # @agendajs/mongo-backend
 
+## 4.0.6
+
+### Patch Changes
+
+- d0c76d6: Fix `MongoChangeStreamNotificationChannel` missing jobs saved right after `connect()`. `connect()` reported `connected` as soon as `watch()` returned, but the driver opens the change stream on the server only afterwards, so a job saved in between (for example right after `agenda.start()`) produced no notification and waited for the next poll. `connect()` now resolves once the server has opened the change stream, and rejects if opening it fails (for example when MongoDB is not a replica set), instead of reporting the error afterwards.
+- 6a9c967: Fix jobs running twice when they wait in the local queue for most of their `lockLifetime` (#1824). Every write a worker makes while holding a job's lock is now a compare-and-set on `lockedAt`: the write at job start, which also refreshes the lock so the lock lifetime counts from the start of the run; `touch()`; and the write at job end, which releases the lock. If another worker re-locked the job in the meantime, the start is skipped, `touch()` throws a `JobLockLostError`, and the end write leaves the other worker's lock and state alone. Before, the end write cleared that worker's lock, and `touch()` took it back.
+
+  `saveJobState()` takes a new `expectedLockedAt` option and resolves to `false` when the lock is no longer held. It is implemented by the Mongo, Postgres and Redis backends; custom backends that ignore it keep working with unconditional writes.
+
+- d5a879c: Fix `connect()` failing with "Unknown index plugin 'asc'" when the `sort` option contains a custom key: sort directions are now converted to `1` / `-1` before being passed to `createIndex`.
+- 5e422a4: Make `queryJobs()` paging stable when jobs share sort values. The sort now ends with the job id as a unique tiebreaker. Before, MongoDB and PostgreSQL could return jobs with equal sort values (for example all finished one-time jobs, whose `nextRunAt` is `null`) in a different order on each page, so `skip`/`limit` pages repeated some jobs and never showed others. This affected the job list in agendash, which pages on the server since its server-side sorting change.
+- Updated dependencies [c94d23d]
+- Updated dependencies [6a9c967]
+- Updated dependencies [66b5ee2]
+  - agenda@6.2.9
+
 ## 4.0.5
 
 ### Patch Changes
