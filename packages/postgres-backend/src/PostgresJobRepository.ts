@@ -218,8 +218,10 @@ export class PostgresJobRepository implements JobRepository {
 	 * Convert sort options to PostgreSQL ORDER BY clause
 	 */
 	private toOrderByClause(sort?: JobsSort): string {
+		// id comes last as a unique tiebreaker: PostgreSQL does not guarantee an order for rows
+		// with equal sort values, so without it LIMIT/OFFSET pages can repeat and skip jobs.
 		if (!sort) {
-			return 'next_run_at DESC NULLS LAST, last_run_at DESC NULLS LAST';
+			return 'next_run_at DESC NULLS LAST, last_run_at DESC NULLS LAST, id ASC';
 		}
 
 		const parts: string[] = [];
@@ -240,9 +242,11 @@ export class PostgresJobRepository implements JobRepository {
 			parts.push(`name ${this.toSqlDirection(sort.name)}`);
 		}
 
-		return parts.length > 0
-			? parts.join(', ')
-			: 'next_run_at DESC NULLS LAST, last_run_at DESC NULLS LAST';
+		if (parts.length === 0) {
+			return 'next_run_at DESC NULLS LAST, last_run_at DESC NULLS LAST, id ASC';
+		}
+		parts.push('id ASC');
+		return parts.join(', ');
 	}
 
 	async getJobById(id: string): Promise<JobParameters | null> {

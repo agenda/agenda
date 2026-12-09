@@ -332,42 +332,52 @@ export class RedisJobRepository implements JobRepository {
 
 	private sortJobs(jobs: JobWithState[], sort?: JobsSort): void {
 		jobs.sort((a, b) => {
-			if (sort) {
-				if (sort.nextRunAt !== undefined) {
-					const aTime = a.nextRunAt?.getTime() ?? Number.MAX_SAFE_INTEGER;
-					const bTime = b.nextRunAt?.getTime() ?? Number.MAX_SAFE_INTEGER;
-					const cmp = sort.nextRunAt === 'asc' ? aTime - bTime : bTime - aTime;
-					if (cmp !== 0) return cmp;
-				}
-				if (sort.priority !== undefined) {
-					const cmp = sort.priority === 'asc' ? a.priority - b.priority : b.priority - a.priority;
-					if (cmp !== 0) return cmp;
-				}
-				if (sort.lastRunAt !== undefined) {
-					const aTime = a.lastRunAt?.getTime() ?? 0;
-					const bTime = b.lastRunAt?.getTime() ?? 0;
-					const cmp = sort.lastRunAt === 'asc' ? aTime - bTime : bTime - aTime;
-					if (cmp !== 0) return cmp;
-				}
-				if (sort.lastFinishedAt !== undefined) {
-					const aTime = a.lastFinishedAt?.getTime() ?? 0;
-					const bTime = b.lastFinishedAt?.getTime() ?? 0;
-					const cmp = sort.lastFinishedAt === 'asc' ? aTime - bTime : bTime - aTime;
-					if (cmp !== 0) return cmp;
-				}
-				if (sort.name !== undefined) {
-					const cmp = a.name.localeCompare(b.name);
-					return sort.name === 'asc' ? cmp : -cmp;
-				}
-			}
-			// Default sort: nextRunAt DESC, lastRunAt DESC
-			const aNextRun = a.nextRunAt?.getTime() ?? 0;
-			const bNextRun = b.nextRunAt?.getTime() ?? 0;
-			if (aNextRun !== bNextRun) return bNextRun - aNextRun;
-			const aLastRun = a.lastRunAt?.getTime() ?? 0;
-			const bLastRun = b.lastRunAt?.getTime() ?? 0;
-			return bLastRun - aLastRun;
+			const cmp = this.compareJobs(a, b, sort);
+			if (cmp !== 0) return cmp;
+			// Unique tiebreaker: jobs are loaded from sets, whose order is not stable, so without
+			// it skip/limit pages can repeat and skip jobs that have equal sort values.
+			const aId = String(a._id);
+			const bId = String(b._id);
+			return aId < bId ? -1 : aId > bId ? 1 : 0;
 		});
+	}
+
+	private compareJobs(a: JobWithState, b: JobWithState, sort?: JobsSort): number {
+		if (sort) {
+			if (sort.nextRunAt !== undefined) {
+				const aTime = a.nextRunAt?.getTime() ?? Number.MAX_SAFE_INTEGER;
+				const bTime = b.nextRunAt?.getTime() ?? Number.MAX_SAFE_INTEGER;
+				const cmp = sort.nextRunAt === 'asc' ? aTime - bTime : bTime - aTime;
+				if (cmp !== 0) return cmp;
+			}
+			if (sort.priority !== undefined) {
+				const cmp = sort.priority === 'asc' ? a.priority - b.priority : b.priority - a.priority;
+				if (cmp !== 0) return cmp;
+			}
+			if (sort.lastRunAt !== undefined) {
+				const aTime = a.lastRunAt?.getTime() ?? 0;
+				const bTime = b.lastRunAt?.getTime() ?? 0;
+				const cmp = sort.lastRunAt === 'asc' ? aTime - bTime : bTime - aTime;
+				if (cmp !== 0) return cmp;
+			}
+			if (sort.lastFinishedAt !== undefined) {
+				const aTime = a.lastFinishedAt?.getTime() ?? 0;
+				const bTime = b.lastFinishedAt?.getTime() ?? 0;
+				const cmp = sort.lastFinishedAt === 'asc' ? aTime - bTime : bTime - aTime;
+				if (cmp !== 0) return cmp;
+			}
+			if (sort.name !== undefined) {
+				const cmp = a.name.localeCompare(b.name);
+				return sort.name === 'asc' ? cmp : -cmp;
+			}
+		}
+		// Default sort: nextRunAt DESC, lastRunAt DESC
+		const aNextRun = a.nextRunAt?.getTime() ?? 0;
+		const bNextRun = b.nextRunAt?.getTime() ?? 0;
+		if (aNextRun !== bNextRun) return bNextRun - aNextRun;
+		const aLastRun = a.lastRunAt?.getTime() ?? 0;
+		const bLastRun = b.lastRunAt?.getTime() ?? 0;
+		return bLastRun - aLastRun;
 	}
 
 	async getJobsOverview(): Promise<JobsOverview[]> {
