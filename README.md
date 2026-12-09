@@ -65,7 +65,7 @@ better suits your needs.
 | Auto-retry with backoff    |        ✓        |        ✓        |          |          ✓          |            ✓            |
 | Dead letter queues         |        ✓        |        ✓        |          |          ✓          |                         |
 | Job dependencies           |        ✓        |                 |          |                     |                         |
-| Atomic ops                 |        ✓        |        ✓        |    ✓     |          ✓          |            ~            |
+| Atomic ops                 |        ✓        |        ✓        |    ✓     |          ✓          |            ✓            |
 | Persistence                |        ✓        |        ✓        |    ✓     |          ✓          |            ✓            |
 | UI                         |        ✓        |        ✓        |          |                     |            ✓            |
 | REST API                   |                 |                 |          |                     |            ✓            |
@@ -976,6 +976,7 @@ await agenda.create('syncUserActivity', { userId: 123 })
 - **Requires `unique()` constraint**: Debounce identifies which jobs to combine using the unique key
 - **Without `unique()`**: Each save creates a new job (no debouncing occurs)
 - **Persistence**: Debounce state is stored in the database, surviving process restarts
+- **Concurrency-safe**: Concurrent saves with the same unique key, also from different processes, are applied one after another
 
 ### Helper Method: nowDebounced()
 
@@ -1597,6 +1598,12 @@ await job.save();
 ```
 
 _IMPORTANT:_ To avoid high CPU usage by MongoDB, make sure to create an index on the used fields, like `data.type` and `data.userId` for the example above.
+
+Saves with the same job name and unique properties are serialized, also across processes: concurrent
+saves never create duplicates and debounce state is never computed from a stale read. Each backend
+holds a short per-key lock while it looks up and writes the job (a transaction-scoped advisory lock on
+PostgreSQL, a lock document in the `<collection>_uniqueLocks` collection on MongoDB, a `SET NX` key on
+Redis).
 
 ### debounce(delay, [options])
 

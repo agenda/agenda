@@ -876,6 +876,89 @@ export function repositoryTestSuite(config: RepositoryTestConfig): void {
 			});
 		});
 
+		describe.skipIf(config.skip?.uniqueConstraints)('saveJob with unique() under concurrency', () => {
+			// Concurrent saves with the same unique values must not interleave their "find the
+			// matching job" and "insert or update it" steps: that inserted duplicates.
+			const CONCURRENT_SAVES = 20;
+
+			const uniqueJob = (
+				name: string,
+				userId: number,
+				uniqueOpts?: JobParameters['uniqueOpts']
+			): JobParameters => ({
+				name,
+				priority: 0,
+				nextRunAt: new Date(),
+				type: 'normal',
+				data: { userId },
+				unique: { 'data.userId': userId },
+				uniqueOpts
+			});
+
+			const saveConcurrently = (job: () => JobParameters) =>
+				Promise.all(
+					Array.from({ length: CONCURRENT_SAVES }, () => repo.saveJob(job(), undefined))
+				);
+
+			it('should keep a single job when saves with the same unique values run concurrently', async () => {
+				const saved = await saveConcurrently(() => uniqueJob('unique-concurrent', 1));
+
+				const { total } = await repo.queryJobs({ name: 'unique-concurrent' });
+				expect(total).toBe(1);
+				const ids = new Set(saved.map(job => job._id!.toString()));
+				expect(ids.size).toBe(1);
+			});
+
+			it('should keep a single job for concurrent insertOnly saves', async () => {
+				await saveConcurrently(() =>
+					uniqueJob('unique-insert-only-concurrent', 1, { insertOnly: true })
+				);
+
+				const { total } = await repo.queryJobs({ name: 'unique-insert-only-concurrent' });
+				expect(total).toBe(1);
+			});
+
+			it('should keep a single job for concurrent trailing debounce saves', async () => {
+				const before = Date.now();
+				await saveConcurrently(() =>
+					uniqueJob('unique-debounce-concurrent', 1, {
+						debounce: { delay: 60_000, maxWait: 120_000 }
+					})
+				);
+
+				const { jobs, total } = await repo.queryJobs({ name: 'unique-debounce-concurrent' });
+				expect(total).toBe(1);
+				// Every save after the first saw the existing job and kept the debounce window
+				// it started, so the job runs within maxWait of the first save.
+				expect(jobs[0].nextRunAt!.getTime()).toBeGreaterThanOrEqual(before + 60_000 - 1000);
+				expect(jobs[0].nextRunAt!.getTime()).toBeLessThanOrEqual(Date.now() + 120_000);
+			});
+
+			it('should keep a single job for concurrent leading debounce saves', async () => {
+				await saveConcurrently(() =>
+					uniqueJob('unique-leading-concurrent', 1, {
+						debounce: { delay: 60_000, strategy: 'leading' }
+					})
+				);
+
+				const { total } = await repo.queryJobs({ name: 'unique-leading-concurrent' });
+				expect(total).toBe(1);
+			});
+
+			it('should create one job per unique value when different values are saved concurrently', async () => {
+				await Promise.all(
+					Array.from({ length: CONCURRENT_SAVES }, (_, i) =>
+						repo.saveJob(uniqueJob('unique-per-value', i % 5), undefined)
+					)
+				);
+
+				const { jobs, total } = await repo.queryJobs({ name: 'unique-per-value' });
+				expect(total).toBe(5);
+				const userIds = jobs.map(job => (job.data as { userId: number }).userId).sort();
+				expect(userIds).toEqual([0, 1, 2, 3, 4]);
+			});
+		});
+
 		describe('getJobsOverview', () => {
 			it('should return overview of all job types', async () => {
 				await repo.saveJob({
