@@ -9,6 +9,8 @@
 </p>
 
 > **Migrating from v5?** See the [Migration Guide](docs/migration-guide-v6.md) for all breaking changes.
+>
+> **Running Agenda in production?** Read [Delivery Guarantees and Failure Behavior](docs/guarantees.md): what happens when a worker crashes, during deploys, across replicas, and with missed runs.
 
 ## What's New in v6
 
@@ -22,19 +24,24 @@
 ## Key Features
 
 - Complete rewrite in TypeScript (fully typed!)
-- **Pluggable backend** - MongoDB by default, implement your own (see [Custom Backend Driver](docs/custom-database-driver.md))
+- **Pluggable backend** - MongoDB, PostgreSQL or Redis, or implement your own (see [Custom Backend Driver](docs/custom-database-driver.md))
+- **Distributed locking** - atomic job claims on every backend, so multiple workers can share one queue (see [Delivery Guarantees](docs/guarantees.md))
+- **Automatic retry with backoff** - constant, linear and exponential strategies with jitter, per job definition ([details](#automatic-retry-with-backoff))
+- **Job debouncing** - combine rapid saves into one run, with trailing/leading strategies and `maxWait` ([details](#job-debouncing))
 - **Real-time notifications** - Use Redis, PostgreSQL LISTEN/NOTIFY, MongoDB Change Streams (Native) or custom pub/sub
-- MongoDB 6 driver support
+- **Persistent job logging** - structured lifecycle events stored in your database, queryable via `agenda.getLogs()` ([details](#persistent-job-logging))
+- **Graceful shutdown** - `drain()` waits for running jobs and hands unstarted ones to other workers
+- Scheduling via cron (with time zones), human-readable intervals (`'5 minutes'`) or dates
 - `touch()` with optional progress parameter (0-100)
 - `getRunningStats()` for monitoring
 - Fork mode for sandboxed job execution
 - Automatic connection handling
-- Creates indexes automatically by default
+- MongoDB and PostgreSQL backends create their indexes automatically by default
 
 # Agenda offers
 
 - Minimal overhead. Agenda aims to keep its code base small.
-- Mongo backed persistence layer.
+- Persistence in MongoDB, PostgreSQL or Redis.
 - Promises based API.
 - Scheduling with configurable priority, concurrency, repeating and persistence of job results.
 - Scheduling via cron or human readable syntax.
@@ -96,6 +103,10 @@ You will need a working [MongoDB](https://www.mongodb.com/) database (v4+).
 **For Redis:** Install the official Redis backend:
 
     npm install @agendajs/redis-backend
+
+**CommonJS projects:** Agenda is published as ES modules only. On Node.js 20.19+ and 22.12+ you can
+load it with `require('agenda')` (Node's `require(esm)` support). On older Node.js versions, use
+`const { Agenda } = await import('agenda')` from CommonJS code.
 
 # Example Usage
 
@@ -173,6 +184,7 @@ mapped to a database collection and load the jobs from within.
 ## Table of Contents
 
 - [Migration Guide (v5 to v6)](docs/migration-guide-v6.md)
+- [Delivery Guarantees and Failure Behavior](docs/guarantees.md)
 - [Configuring an agenda](#configuring-an-agenda)
   - [Real-Time Notifications](#real-time-notifications)
 - [Agenda Events](#agenda-events)
@@ -1470,6 +1482,12 @@ so this is really insurance should the job queue crash before the job is unlocke
 When a job is finished (i.e. the returned promise resolves/rejects or `done` is
 specified in the signature and `done()` is called), it will automatically unlock.
 
+Locks are time-based: if a worker crashes, its jobs become available again once their
+`lockLifetime` has passed, and a job that runs longer than its `lockLifetime` without calling
+`touch()` can be picked up by another worker while it is still running (its `job.signal` is aborted;
+see [Long-running jobs and cancellation](#long-running-jobs-and-cancellation)). See
+[Delivery Guarantees and Failure Behavior](docs/guarantees.md) for every failure scenario.
+
 ## Manually working with a job
 
 A job instance has many instance methods. All mutating methods must be followed
@@ -2086,6 +2104,9 @@ While not necessary, attaching a text file with this debug information would
 be extremely useful in debugging certain issues and is encouraged.
 
 # Known Issues
+
+See [Delivery Guarantees and Failure Behavior](docs/guarantees.md) for the documented limits of
+Agenda's locking, retry and scheduling behavior.
 
 # Performance
 
