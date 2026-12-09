@@ -257,8 +257,12 @@ interface JobRepository {
 
   /**
    * Update job state fields (lockedAt, lastRunAt, progress, etc.)
+   * With options.expectedLockedAt: compare-and-set on the lock, see "Locking" below.
    */
-  saveJobState(job: JobParameters): Promise<void>;
+  saveJobState(
+    job: JobParameters,
+    options?: { lastModifiedBy?: string; expectedLockedAt?: Date }
+  ): Promise<void | boolean>;
 
   /**
    * Attempt to lock a job for processing
@@ -402,6 +406,10 @@ When implementing a custom backend:
    ```
 
 3. **Locking**: Implement atomic lock operations to prevent duplicate job execution in distributed environments.
+
+   `saveJobState()` must support `options.expectedLockedAt`. Agenda passes it for every write it makes while it holds a job's lock: when the job starts (which also refreshes the lock), on `touch()`, and when the job ends (which releases the lock). Write the state only if the stored `lockedAt` still equals `expectedLockedAt`, in the same atomic operation (a conditional `UPDATE ... WHERE id = ? AND locked_at = ?`, a filtered `updateOne`, a Lua script), and resolve to `true` if the state was written, `false` if it was not (the lock was taken over or released, or the job no longer exists). Do not throw in that case. Compare at millisecond precision.
+
+   Without it, a worker whose lock expired (for example while the job waited in its local queue) cannot tell that another worker has re-locked the job, and both run it. A backend that ignores the option and resolves to `undefined` keeps working, but with unconditional writes.
 
 4. **Upserts**: The `saveJob()` method must handle both inserts (no `_id`) and updates (has `_id`), as well as `unique` constraints and `type: 'single'` jobs.
 

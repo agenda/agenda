@@ -5,6 +5,7 @@ import { toJobId, computeJobState } from 'agenda';
 import type {
 	JobRepository,
 	JobRepositoryOptions,
+	SaveJobStateOptions,
 	RemoveJobsOptions,
 	JobParameters,
 	JobId,
@@ -830,20 +831,37 @@ export class RedisJobRepository implements JobRepository {
 		return this.hashToJob(jobData);
 	}
 
+	/**
+	 * Lua script that writes job state fields only if the job's lock is still the expected one.
+	 *
+	 * KEYS[1] = job:{id} hash
+	 * ARGV[1] = expected lockedAt (epoch ms)
+	 * ARGV[2..] = hash field/value pairs to write
+	 * Returns 1 if written, 0 if the job does not exist or its lockedAt differs.
+	 */
+	private static readonly SAVE_JOB_STATE_IF_LOCKED_SCRIPT = `
+		local stored = redis.call('HGET', KEYS[1], 'lockedAtMs')
+		if not stored or stored == 'null' or tonumber(stored) ~= tonumber(ARGV[1]) then
+			return 0
+		end
+		redis.call('HSET', KEYS[1], unpack(ARGV, 2))
+		return 1
+	`;
+
 	async saveJobState(
 		job: JobParameters,
-		options: JobRepositoryOptions | undefined
-	): Promise<void> {
+		options: SaveJobStateOptions | undefined
+	): Promise<boolean> {
 		if (!job._id) {
 			throw new Error('Cannot save job state without job ID');
 		}
 
 		const jobId = job._id.toString();
 		const now = new Date().toISOString();
+		const jobKey = this.key(`job:${jobId}`);
 
-		// Check if job exists
-		const exists = await this.redis.exists(this.key(`job:${jobId}`));
-		if (!exists) {
+		// The conditional write checks existence itself (atomically, in the script).
+		if (!options?.expectedLockedAt && !(await this.redis.exists(jobKey))) {
 			throw new Error(
 				`job ${job._id} (name: ${job.name}) cannot be updated in the database, maybe it does not exist anymore?`
 			);
@@ -864,7 +882,21 @@ export class RedisJobRepository implements JobRepository {
 			updatedAt: now
 		};
 
-		await this.redis.hset(this.key(`job:${jobId}`), updates);
+		if (options?.expectedLockedAt) {
+			// compare-and-set: only write while the lock is still the one this worker holds
+			const written = await this.redis.eval(
+				RedisJobRepository.SAVE_JOB_STATE_IF_LOCKED_SCRIPT,
+				1,
+				jobKey,
+				String(options.expectedLockedAt.getTime()),
+				...Object.entries(updates).flat()
+			);
+			if (written !== 1) {
+				return false;
+			}
+		} else {
+			await this.redis.hset(jobKey, updates);
+		}
 
 		// Update the sorted set score for nextRunAt
 		if (job.nextRunAt) {
@@ -877,6 +909,7 @@ export class RedisJobRepository implements JobRepository {
 				jobId
 			);
 		}
+		return true;
 	}
 
 	/**

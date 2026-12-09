@@ -7,6 +7,7 @@ import {
 import type {
 	JobRepository,
 	JobRepositoryOptions,
+	SaveJobStateOptions,
 	RemoveJobsOptions,
 	JobParameters,
 	JobId,
@@ -612,8 +613,8 @@ export class PostgresJobRepository implements JobRepository {
 
 	async saveJobState(
 		job: JobParameters,
-		options: JobRepositoryOptions | undefined
-	): Promise<void> {
+		options: SaveJobStateOptions | undefined
+	): Promise<boolean> {
 		if (!job._id) {
 			throw new Error('Cannot save job state without job ID');
 		}
@@ -629,7 +630,14 @@ export class PostgresJobRepository implements JobRepository {
 				 failed_at = $8,
 				 last_finished_at = $9,
 				 last_modified_by = $11
-			 WHERE id = $1 AND name = $10`,
+			 WHERE id = $1 AND name = $10${
+					options?.expectedLockedAt
+						? // compare-and-set: only write while the lock is still the one this worker holds.
+							// lockJob() sets locked_at with NOW() (microseconds), while the lockedAt agenda
+							// holds is a JavaScript date (milliseconds, truncated by the pg driver).
+							` AND date_trunc('milliseconds', locked_at) = $12::timestamptz`
+						: ''
+				}`,
 			[
 				job._id.toString(),
 				job.lockedAt || null,
@@ -641,15 +649,21 @@ export class PostgresJobRepository implements JobRepository {
 				job.failedAt || null,
 				job.lastFinishedAt || null,
 				job.name,
-				options?.lastModifiedBy || null
+				options?.lastModifiedBy || null,
+				...(options?.expectedLockedAt ? [options.expectedLockedAt] : [])
 			]
 		);
+
+		if (options?.expectedLockedAt) {
+			return result.rowCount === 1;
+		}
 
 		if (result.rowCount !== 1) {
 			throw new Error(
 				`job ${job._id} (name: ${job.name}) cannot be updated in the database, maybe it does not exist anymore?`
 			);
 		}
+		return true;
 	}
 
 	async saveJob<DATA = unknown>(

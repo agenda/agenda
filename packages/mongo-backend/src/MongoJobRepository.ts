@@ -22,6 +22,7 @@ import type {
 	JobsSort,
 	JobRepository,
 	JobRepositoryOptions,
+	SaveJobStateOptions,
 	RemoveJobsOptions,
 	SortDirection
 } from 'agenda';
@@ -753,8 +754,8 @@ export class MongoJobRepository implements JobRepository {
 
 	async saveJobState(
 		job: JobParameters,
-		options: JobRepositoryOptions | undefined
-	): Promise<void> {
+		options: SaveJobStateOptions | undefined
+	): Promise<boolean> {
 		if (!job._id) {
 			throw new Error('Cannot save job state without job ID');
 		}
@@ -773,18 +774,26 @@ export class MongoJobRepository implements JobRepository {
 
 		log('[job %s] save job state: \n%O', job._id, $set);
 
-		const result = await this.collection.updateOne(
-			{ _id: id, name: job.name },
-			{
-				$set
-			}
-		);
+		const filter: Filter<MongoJobDocument> = { _id: id, name: job.name };
+		if (options?.expectedLockedAt) {
+			// compare-and-set: only write while the lock is still the one this worker holds
+			filter.lockedAt = new Date(options.expectedLockedAt);
+		}
+
+		const result = await this.collection.updateOne(filter, {
+			$set
+		});
+
+		if (options?.expectedLockedAt) {
+			return result.matchedCount === 1;
+		}
 
 		if (!result.acknowledged || result.matchedCount !== 1) {
 			throw new Error(
 				`job ${job._id} (name: ${job.name}) cannot be updated in the database, maybe it does not exist anymore?`
 			);
 		}
+		return true;
 	}
 
 	/**
