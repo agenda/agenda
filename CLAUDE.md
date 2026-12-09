@@ -162,7 +162,7 @@ await agenda.every('5 minutes', 'myJob');
 
 ## Database Index
 
-When using MongoDB, Agenda does not create indexes by default. Recommended index for production:
+The MongoDB backend creates the `findAndLockNextJobIndex` index on `connect()` by default (`ensureIndex` defaults to `true` in `MongoJobRepository.connect()`). To manage indexes yourself, pass `ensureIndex: false` to `MongoBackend` and create it manually:
 
 ```javascript
 db.agendaJobs.createIndex({
@@ -173,6 +173,8 @@ db.agendaJobs.createIndex({
   "disabled": 1
 }, { name: "findAndLockNextJobIndex" })
 ```
+
+Key order matters for the lock query (`getNextJobToRun`): equality (`name`) first, then the sort fields (`nextRunAt`, `priority`), then the range filters (`lockedAt`, `disabled`). With a custom `sort` option on `MongoBackend`, its keys are inserted after `name` in the order given. Changing the key order or the index name makes existing deployments build a second index on connect.
 
 ## Debug Logging
 
