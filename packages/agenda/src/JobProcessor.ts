@@ -184,6 +184,17 @@ export class JobProcessor {
 	}
 
 	/**
+	 * Cancels all running jobs: aborts their `job.signal` with the given reason and makes their
+	 * touch() throw. The jobs keep their running slots until their handlers return.
+	 */
+	cancelRunningJobs(reason: Error): void {
+		for (const job of this.runningJobs) {
+			log.extend('cancelRunningJobs')('[%s:%s] canceling running job', job.attrs.name, job.attrs._id);
+			job.cancel(reason);
+		}
+	}
+
+	/**
 	 * Waits for all currently running jobs to finish, then stops the processor.
 	 * Unlike stop(), this method does not immediately return - it waits for graceful completion.
 	 * @param options - Optional timeout or AbortSignal, or timeout number directly
@@ -698,6 +709,7 @@ export class JobProcessor {
 
 			let jobIsRunning = true;
 			let cancelWatchdogDelay: (() => void) | undefined;
+			let runPromise: Promise<void> | undefined;
 			try {
 				log.extend('runOrRetry')('[%s:%s] processing job', job.attrs.name, job.attrs._id);
 
@@ -758,7 +770,8 @@ export class JobProcessor {
 					} while (jobIsRunning);
 				};
 				// CALL THE ACTUAL METHOD TO PROCESS THE JOB!!!
-				await Promise.race([job.run(), checkIfJobIsStillAlive()]);
+				runPromise = job.run();
+				await Promise.race([runPromise, checkIfJobIsStillAlive()]);
 
 				log.extend('runOrRetry')(
 					'[%s:%s] processing job successfull',
@@ -810,6 +823,21 @@ export class JobProcessor {
 						error: error instanceof Error ? error.message : String(error)
 					});
 					this.agenda.emit('error', error instanceof Error ? error : new Error(String(error)));
+
+					// The watchdog gave up on the job (its lock expired), but an in-process handler
+					// cannot be stopped by force: job.cancel() aborted job.signal and makes touch()
+					// throw, and the handler is expected to wind down. Until job.run() settles the
+					// handler is still running here, so it keeps its running/locked slot: freeing it
+					// now would let this worker exceed its concurrency limits. A handler that ignores
+					// the signal and never returns keeps its slot until the process restarts.
+					if (runPromise) {
+						log.extend('runOrRetry')(
+							'[%s:%s] waiting for the canceled job to settle',
+							job.attrs.name,
+							job.attrs._id
+						);
+						await runPromise.catch(() => undefined);
+					}
 				}
 			} finally {
 				jobIsRunning = false;

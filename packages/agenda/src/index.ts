@@ -1152,7 +1152,10 @@ export class Agenda extends EventEmitter {
 	}
 
 	/**
-	 * Clear the interval that processes the jobs and unlocks all currently locked jobs
+	 * Clear the interval that processes the jobs and unlocks all currently locked jobs.
+	 * Jobs that are already running are not awaited: their `job.signal` is aborted so their
+	 * handlers can wind down, and they keep their database locks until they return. Use drain()
+	 * to let running jobs finish.
 	 * @param closeConnection - Whether to close the database connection.
 	 *   Defaults to backend.ownsConnection (true if backend created the connection,
 	 *   false if connection was passed in by user).
@@ -1172,6 +1175,10 @@ export class Agenda extends EventEmitter {
 		log('Agenda.stop called, clearing interval for processJobs()');
 
 		const lockedJobs = this.jobProcessor.stop();
+
+		// stop() does not wait for running jobs: signal their handlers to wind down. Their
+		// database locks stay until they return (or expire); drain() is the graceful variant.
+		this.jobProcessor.cancelRunningJobs(new Error('agenda was stopped'));
 
 		log('Agenda._unlockJobs()');
 		const jobIds = lockedJobs?.map(job => job.attrs._id) || [];
@@ -1213,6 +1220,8 @@ export class Agenda extends EventEmitter {
 	 * Waits for all currently running jobs to finish before stopping.
 	 * This allows for a graceful shutdown where jobs complete their work.
 	 * Unlike stop(), this method waits for running jobs to complete instead of unlocking them.
+	 * Running jobs are not canceled while drain() waits. If the timeout is reached or the signal
+	 * aborts first, the jobs still running are canceled (their `job.signal` is aborted).
 	 *
 	 * @param options - Drain options or timeout in milliseconds
 	 *   - `timeout`: Maximum time to wait for jobs to complete
@@ -1267,6 +1276,18 @@ export class Agenda extends EventEmitter {
 		}
 
 		const result = await this.jobProcessor.drain(opts);
+
+		// drain() gave up waiting (timeout or abort signal): signal the jobs that are still
+		// running to wind down. They are not awaited any further.
+		if (result.timedOut || result.aborted) {
+			this.jobProcessor.cancelRunningJobs(
+				new Error(
+					result.timedOut
+						? 'agenda.drain() timed out before the job finished'
+						: 'agenda.drain() was aborted before the job finished'
+				)
+			);
+		}
 
 		// A lock query that was already in flight can still lock a job after the processor
 		// stopped; the fill releases such a job itself, wait for that before disconnecting.

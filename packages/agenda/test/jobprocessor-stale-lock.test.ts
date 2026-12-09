@@ -464,3 +464,210 @@ describe('JobProcessor failing to release a future-dated job', () => {
 		expect(errors.map(e => e.message)).toContain('db hiccup in unlockJob');
 	}, 20000);
 });
+
+describe('Job cancellation signal', () => {
+	const setup = (options: { maxConcurrency?: number } = {}) => {
+		const backend = new InMemoryBackend();
+		const agenda = new Agenda({
+			backend,
+			processEvery: 100,
+			maxConcurrency: options.maxConcurrency ?? 10,
+			defaultConcurrency: 10
+		});
+		const errors: Error[] = [];
+		agenda.on('error', error => errors.push(error));
+		return { agenda, repo: backend.repository, errors };
+	};
+
+	const seedDue = (repo: InMemoryRepository, id: string, name: string) =>
+		repo.seed({
+			_id: id,
+			name,
+			priority: 0,
+			type: 'normal',
+			nextRunAt: new Date(Date.now() - 1000)
+		} as never);
+
+	/** resolves true when the signal aborts, false after `ms` */
+	const abortedOrTimeout = (signal: AbortSignal, ms: number) =>
+		new Promise<boolean>(resolve => {
+			if (signal.aborted) {
+				resolve(true);
+				return;
+			}
+			const timer = setTimeout(() => resolve(false), ms);
+			signal.addEventListener(
+				'abort',
+				() => {
+					clearTimeout(timer);
+					resolve(true);
+				},
+				{ once: true }
+			);
+		});
+
+	it('aborts job.signal when the lock expires, and a handler that honours it stops', async () => {
+		const { agenda, repo, errors } = setup();
+
+		let abortedBeforeStart: boolean | undefined;
+		let sawAbort: boolean | undefined;
+		let reason: unknown;
+		let touchError: unknown;
+		let startedAt = 0;
+		let returnedAt = 0;
+		agenda.define(
+			'stuck',
+			async job => {
+				// the expired lock lets the job be locked and run again: look at the first run only
+				if (startedAt) return;
+				startedAt = Date.now();
+				abortedBeforeStart = job.signal.aborted;
+				// never touches: the watchdog cancels it once lockLifetime is exceeded
+				sawAbort = await abortedOrTimeout(job.signal, 10000);
+				reason = job.signal.reason;
+				touchError = await job.touch().catch(error => error);
+				returnedAt = Date.now();
+				job.signal.throwIfAborted();
+			},
+			{ lockLifetime: 500, concurrency: 1 }
+		);
+
+		seedDue(repo, '1', 'stuck');
+		await agenda.start();
+		await delay(2500);
+		await agenda.stop();
+
+		expect(abortedBeforeStart).toBe(false);
+		expect(sawAbort).toBe(true);
+		expect(returnedAt - startedAt).toBeLessThan(2000);
+		// the abort reason is the error the watchdog emitted
+		expect(reason).toBeInstanceOf(Error);
+		expect(errors).toContain(reason);
+		expect((reason as Error).message).toMatch(/canceled, execution took more than 500ms/);
+		// touch() keeps throwing once the job is canceled
+		expect(touchError).toBeInstanceOf(Error);
+		expect((touchError as Error).message).toMatch(/got canceled already/);
+	}, 20000);
+
+	it('keeps counting a canceled job as running until its handler returns', async () => {
+		const { agenda, repo, errors } = setup({ maxConcurrency: 1 });
+
+		let active = 0;
+		let maxActive = 0;
+		let stuckRuns = 0;
+		let stuckReturnedAt = 0;
+		let otherStartedAt = 0;
+		agenda.define(
+			'stuck',
+			async job => {
+				active += 1;
+				maxActive = Math.max(maxActive, active);
+				stuckRuns += 1;
+				if (stuckRuns === 1) {
+					// ignores the signal for a while after it aborted
+					await abortedOrTimeout(job.signal, 10000);
+					await delay(1000);
+					stuckReturnedAt = Date.now();
+				}
+				active -= 1;
+			},
+			{ lockLifetime: 500 }
+		);
+		agenda.define('other', async () => {
+			active += 1;
+			maxActive = Math.max(maxActive, active);
+			otherStartedAt = Date.now();
+			await delay(50);
+			active -= 1;
+		});
+
+		seedDue(repo, '1', 'stuck');
+		await agenda.start();
+		await delay(200);
+		seedDue(repo, '2', 'other');
+		await delay(4000);
+		await agenda.stop();
+
+		expect(errors.length).toBeGreaterThan(0);
+		expect(stuckReturnedAt).toBeGreaterThan(0);
+		expect(otherStartedAt).toBeGreaterThanOrEqual(stuckReturnedAt);
+		// maxConcurrency 1 holds even though the first run was canceled
+		expect(maxActive).toBe(1);
+	}, 20000);
+
+	it('does not abort job.signal for a job that finishes normally', async () => {
+		const { agenda, repo, errors } = setup();
+
+		let signal: AbortSignal | undefined;
+		// callback-style handlers get job.signal too
+		agenda.define('cb', (job, done) => {
+			signal = job.signal;
+			setTimeout(() => done(), 50);
+		});
+
+		seedDue(repo, '1', 'cb');
+		await agenda.start();
+		await delay(800);
+		await agenda.stop();
+
+		expect(signal).toBeDefined();
+		expect(signal!.aborted).toBe(false);
+		expect(errors).toEqual([]);
+		expect(repo.stored('1')!.lastFinishedAt).toBeInstanceOf(Date);
+	}, 20000);
+
+	it('aborts job.signal of running jobs on stop()', async () => {
+		const { agenda, repo } = setup();
+
+		let sawAbort: boolean | undefined;
+		let reason: unknown;
+		let started = false;
+		agenda.define(
+			'long',
+			async job => {
+				started = true;
+				sawAbort = await abortedOrTimeout(job.signal, 5000);
+				reason = job.signal.reason;
+			},
+			{ lockLifetime: 10000 }
+		);
+
+		seedDue(repo, '1', 'long');
+		await agenda.start();
+		await delay(500);
+		expect(started).toBe(true);
+		await agenda.stop();
+		await delay(100);
+
+		expect(sawAbort).toBe(true);
+		expect((reason as Error).message).toBe('agenda was stopped');
+	}, 20000);
+
+	it('lets running jobs finish on drain(), and aborts them when drain() times out', async () => {
+		const { agenda, repo } = setup();
+
+		const aborted: Record<string, boolean> = {};
+		agenda.define(
+			'job',
+			async job => {
+				const id = job.attrs._id!.toString();
+				aborted[id] = await abortedOrTimeout(job.signal, id === '1' ? 300 : 5000);
+			},
+			{ lockLifetime: 10000 }
+		);
+
+		seedDue(repo, '1', 'job');
+		seedDue(repo, '2', 'job');
+		await agenda.start();
+		await delay(200);
+		const result = await agenda.drain({ timeout: 1000 });
+		await delay(100);
+
+		expect(result.timedOut).toBe(true);
+		expect(result.completed).toBe(1);
+		// finished within the drain timeout without being canceled
+		expect(aborted['1']).toBe(false);
+		// still running when the timeout hit: canceled
+		expect(aborted['2']).toBe(true);
+	}, 20000);
+});

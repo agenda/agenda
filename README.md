@@ -618,6 +618,43 @@ agenda.define('say hello', job => {
 
 `define()` acts like an assignment: if `define(jobName, ...)` is called multiple times (e.g. every time your script starts), the definition in the last call will overwrite the previous one. Thus, if you `define` the `jobName` only once in your code, it's safe for that call to execute multiple times.
 
+### Long-running jobs and cancellation
+
+A running job holds a lock for `lockLifetime` ms. A job that runs longer must call `job.touch()` now and then to
+extend its lock; that is the job's way of saying it is still making progress. If the lock expires, Agenda cancels
+the job: it emits an `error` event, `job.touch()` throws from then on, and `job.signal` (an
+[`AbortSignal`](https://developer.mozilla.org/docs/Web/API/AbortSignal)) is aborted with that error as its `reason`.
+
+Agenda cannot stop an in-process handler by force, so long-running handlers should honour `job.signal`: pass it to
+APIs that accept one, or check it between steps. Once the lock has expired, another worker may already have picked
+up the same job, so a handler that keeps going risks doing the work twice.
+
+```js
+agenda.define(
+	'import feed',
+	async job => {
+		for (const page of pages) {
+			job.signal.throwIfAborted(); // stop between steps once canceled
+			const res = await fetch(page, { signal: job.signal });
+			await store(await res.json());
+			await job.touch(); // still making progress: extend the lock
+		}
+	},
+	{ lockLifetime: 60000 }
+);
+```
+
+`job.signal` is aborted when:
+
+- the job's lock expires while it runs (no `touch()` within `lockLifetime`),
+- `agenda.stop()` is called while the job runs,
+- `agenda.drain()` times out or its `signal` aborts while the job still runs.
+
+`agenda.drain()` itself does not cancel running jobs; it waits for them. A canceled job still counts against
+`concurrency` and `maxConcurrency` until its handler returns, so a handler that ignores the signal and never returns
+keeps its slot until the process restarts. Jobs that run with `fork: true` get a `'cancel'` message in the child
+process instead.
+
 ## Automatic Retry with Backoff
 
 Agenda supports automatic retry with configurable backoff strategies. When a job fails, it can be automatically rescheduled based on the backoff strategy you define.
