@@ -177,7 +177,7 @@ To disable automatic index creation (e.g., if you manage indexes separately):
 ```typescript
 const backend = new MongoBackend({
   mongo: db,
-  ensureIndex: false  // Skip automatic index creation
+  ensureIndex: false  // Skip automatic index creation (also for the job log collection)
 });
 ```
 

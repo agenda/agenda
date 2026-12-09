@@ -877,6 +877,99 @@ describe('MongoBackend', () => {
 			await db.collection(testCollection).drop();
 		});
 	});
+
+	describe('job log collection', () => {
+		const logEntry = {
+			timestamp: new Date(),
+			level: 'info' as const,
+			event: 'complete' as const,
+			jobName: 'log-test',
+			message: 'job complete'
+		};
+
+		const collectionExists = async (name: string) =>
+			(await db.listCollections({ name }).toArray()).length > 0;
+
+		it('is not created on connect', async () => {
+			const logCollection = 'agenda_logs_not_on_connect';
+			const logBackend = new MongoBackend({ mongo: db, collection: TEST_COLLECTION, logCollection });
+			await logBackend.connect();
+
+			expect(await collectionExists(logCollection)).toBe(false);
+
+			await logBackend.disconnect();
+		});
+
+		it('is created with its indexes on the first log entry', async () => {
+			const logCollection = 'agenda_logs_first_entry';
+			const logBackend = new MongoBackend({ mongo: db, collection: TEST_COLLECTION, logCollection });
+			await logBackend.connect();
+
+			await logBackend.logger.log(logEntry);
+
+			const indexNames = (await db.collection(logCollection).indexes()).map(i => i.name).sort();
+			expect(indexNames).toEqual([
+				'_id_',
+				'agenda_logs_job_id_idx',
+				'agenda_logs_job_name_idx',
+				'agenda_logs_timestamp_idx'
+			]);
+			expect(await db.collection(logCollection).countDocuments()).toBe(1);
+
+			await logBackend.disconnect();
+			await db.collection(logCollection).drop();
+		});
+
+		it('gets no indexes when ensureIndex is false', async () => {
+			const logCollection = 'agenda_logs_no_index';
+			const logBackend = new MongoBackend({
+				mongo: db,
+				collection: TEST_COLLECTION,
+				logCollection,
+				ensureIndex: false
+			});
+			await logBackend.connect();
+
+			await logBackend.logger.log(logEntry);
+
+			const indexNames = (await db.collection(logCollection).indexes()).map(i => i.name);
+			expect(indexNames).toEqual(['_id_']);
+			expect(await db.collection(logCollection).countDocuments()).toBe(1);
+
+			await logBackend.disconnect();
+			await db.collection(logCollection).drop();
+		});
+
+		it('handles concurrent first log entries without racing index creation', async () => {
+			const logCollection = 'agenda_logs_concurrent_first';
+			const logBackend = new MongoBackend({ mongo: db, collection: TEST_COLLECTION, logCollection });
+			await logBackend.connect();
+
+			const loggerCollection = (
+				logBackend.logger as unknown as { collection: ReturnType<Db['collection']> }
+			).collection;
+			const createIndexSpy = vi.spyOn(loggerCollection, 'createIndex');
+
+			await Promise.all([
+				logBackend.logger.log(logEntry),
+				logBackend.logger.log(logEntry),
+				logBackend.logger.log(logEntry)
+			]);
+
+			expect(createIndexSpy).toHaveBeenCalledTimes(3);
+			const indexNames = (await db.collection(logCollection).indexes()).map(i => i.name).sort();
+			expect(indexNames).toEqual([
+				'_id_',
+				'agenda_logs_job_id_idx',
+				'agenda_logs_job_name_idx',
+				'agenda_logs_timestamp_idx'
+			]);
+			expect(await db.collection(logCollection).countDocuments()).toBe(3);
+
+			await logBackend.disconnect();
+			await db.collection(logCollection).drop();
+		});
+	});
 });
 
 // ============================================================================
