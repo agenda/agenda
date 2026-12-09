@@ -29,9 +29,9 @@ export class JobLockLostError extends Error {
 export class Job<DATA = unknown | void> {
 	readonly attrs: JobParameters<DATA>;
 
-	/** this flag is set to true, if a job got canceled (e.g. due to a timeout or other exception),
-	 * you can use it for long running tasks to periodically check if canceled is true,
-	 * also touch will check if and throws that the job got canceled
+	/** this flag is set, if a job got canceled (e.g. due to a timeout or other exception).
+	 * touch() checks it and throws when the job got canceled; handlers can observe the
+	 * cancellation through `job.signal`.
 	 */
 	private canceled?: Error | true;
 
@@ -56,8 +56,31 @@ export class Job<DATA = unknown | void> {
 		return result;
 	}
 
+	private abortController?: AbortController;
+
+	/**
+	 * Aborted when this job run is canceled: when its lock expires while it runs (lock lifetime
+	 * exceeded without a touch()), when agenda.stop() is called, or when agenda.drain() times out
+	 * or is aborted. The abort reason is the cancel error.
+	 *
+	 * Agenda cannot stop an in-process handler by force. A long running handler should pass the
+	 * signal to APIs that accept one (fetch, timers/promises, stream pipelines, ...) or check
+	 * `signal.aborted` / call `signal.throwIfAborted()` between steps, and stop its work: once the
+	 * lock is gone another worker may already run the same job.
+	 */
+	get signal(): AbortSignal {
+		this.abortController ??= new AbortController();
+		return this.abortController.signal;
+	}
+
 	cancel(error?: Error) {
 		this.canceled = error || true;
+		this.abortController ??= new AbortController();
+		if (!this.abortController.signal.aborted) {
+			this.abortController.abort(
+				error ?? new Error(`job ${this.attrs.name} (${this.attrs._id}) got canceled`)
+			);
+		}
 		if (this.forkedChild) {
 			try {
 				this.forkedChild.send('cancel');

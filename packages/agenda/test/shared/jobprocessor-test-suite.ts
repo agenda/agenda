@@ -187,6 +187,33 @@ export function jobProcessorTestSuite(config: JobProcessorTestConfig): void {
 			expect(promiseResult).toBeInstanceOf(Error);
 		});
 
+		it('aborts job.signal when a slow job times out', async () => {
+			let firstRun = true;
+			const aborted = new Promise<unknown>(resolve => {
+				agenda.define(
+					'test long signal',
+					async job => {
+						if (!firstRun) return;
+						firstRun = false;
+						await new Promise<void>(done => {
+							job.signal.addEventListener('abort', () => done(), { once: true });
+						});
+						resolve(job.signal.reason);
+					},
+					{ lockLifetime: 500 }
+				);
+			});
+			const emitted = new Promise<Error>(resolve => {
+				agenda.on('error', err => resolve(err));
+			});
+
+			await agenda.start();
+			agenda.now('test long signal');
+
+			const [reason, error] = await Promise.all([aborted, emitted]);
+			expect(reason).toBe(error);
+		});
+
 		it('ensure slow jobs do not time out when calling touch', async () => {
 			agenda.define(
 				'test long',
