@@ -6,7 +6,7 @@ import {
 	RedisNotificationChannel,
 	RedisJobLogger
 } from '../src/index.js';
-import { fullAgendaTestSuite, jobLoggerTestSuite } from 'agenda/testing';
+import { fullAgendaTestSuite, jobLoggerTestSuite } from '@agendajs/testing';
 
 /**
  * Redis backend tests.

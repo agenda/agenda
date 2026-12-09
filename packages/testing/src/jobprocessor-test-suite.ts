@@ -5,7 +5,7 @@
  *
  * Usage:
  * ```typescript
- * import { jobProcessorTestSuite } from 'agenda/test/jobprocessor.test';
+ * import { jobProcessorTestSuite } from '@agendajs/testing';
  *
  * jobProcessorTestSuite({
  *   name: 'JobProcessor with MongoDB',
@@ -17,8 +17,8 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
-import type { AgendaBackend } from '../../src/index.js';
-import { Agenda } from '../../src/index.js';
+import type { AgendaBackend } from 'agenda';
+import { Agenda } from 'agenda';
 import { delay } from './test-utils.js';
 
 export interface JobProcessorTestConfig {

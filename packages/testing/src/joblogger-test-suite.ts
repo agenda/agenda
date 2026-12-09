@@ -8,7 +8,7 @@
  *
  * Usage:
  * ```typescript
- * import { jobLoggerTestSuite } from 'agenda/testing';
+ * import { jobLoggerTestSuite } from '@agendajs/testing';
  *
  * jobLoggerTestSuite({
  *   name: 'MongoJobLogger',
@@ -19,7 +19,7 @@
  */
 
 import { describe, it, expect, beforeEach } from 'vitest';
-import type { JobLogger, JobLogEntry } from '../../src/index.js';
+import type { JobLogger, JobLogEntry } from 'agenda';
 
 export interface JobLoggerTestConfig {
 	/** Name for the test suite (e.g., 'MongoJobLogger') */

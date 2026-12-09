@@ -5,7 +5,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
-import type { AgendaBackend, RetryDetails, JobWithId } from '../../src/index.js';
+import type { AgendaBackend, RetryDetails, JobWithId } from 'agenda';
 import {
 	Agenda,
 	backoffStrategies,
@@ -14,7 +14,7 @@ import {
 	exponential,
 	combine,
 	when
-} from '../../src/index.js';
+} from 'agenda';
 
 export interface BackoffTestConfig {
 	/** Name for the test suite */

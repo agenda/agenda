@@ -7,7 +7,7 @@
  *
  * Usage:
  * ```typescript
- * import { fullAgendaTestSuite } from 'agenda/test/shared';
+ * import { fullAgendaTestSuite } from '@agendajs/testing';
  *
  * fullAgendaTestSuite({
  *   name: 'MongoDB',
@@ -26,7 +26,7 @@
  * ```
  */
 
-import type { AgendaBackend, NotificationChannel } from '../../src/index.js';
+import type { AgendaBackend, NotificationChannel } from 'agenda';
 import { repositoryTestSuite } from './repository-test-suite.js';
 import { agendaTestSuite, type ForkHelperConfig } from './agenda-test-suite.js';
 import { jobProcessorTestSuite } from './jobprocessor-test-suite.js';

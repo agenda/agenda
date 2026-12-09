@@ -6,7 +6,7 @@
  *
  * Usage in a backend package:
  * ```typescript
- * import { fullAgendaTestSuite } from 'agenda/test/shared';
+ * import { fullAgendaTestSuite } from '@agendajs/testing';
  *
  * fullAgendaTestSuite({
  *   name: 'MongoDB',

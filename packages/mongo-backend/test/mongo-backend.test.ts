@@ -3,7 +3,7 @@ import { Db, DbOptions, Document, MongoClient, ObjectId } from 'mongodb';
 import { randomUUID } from 'crypto';
 import { Agenda, Job, InMemoryNotificationChannel } from 'agenda';
 import { MongoBackend, MongoJobRepository, MongoJobLogger } from '../src/index.js';
-import { fullAgendaTestSuite, jobLoggerTestSuite } from 'agenda/testing';
+import { fullAgendaTestSuite, jobLoggerTestSuite } from '@agendajs/testing';
 import { testMongoClientOptions } from './helpers/testMongoClientOptions.js';
 
 /**

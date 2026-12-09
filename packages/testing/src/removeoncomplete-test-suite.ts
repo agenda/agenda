@@ -6,7 +6,7 @@
  *
  * Usage:
  * ```typescript
- * import { removeOnCompleteTestSuite } from 'agenda/test/shared';
+ * import { removeOnCompleteTestSuite } from '@agendajs/testing';
  *
  * removeOnCompleteTestSuite({
  *   name: 'RemoveOnComplete with MongoDB',
@@ -18,8 +18,8 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
-import type { AgendaBackend } from '../../src/index.js';
-import { Agenda } from '../../src/index.js';
+import type { AgendaBackend } from 'agenda';
+import { Agenda } from 'agenda';
 import { waitForEvent } from './test-utils.js';
 
 export interface RemoveOnCompleteTestConfig {

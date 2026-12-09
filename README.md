@@ -336,7 +336,7 @@ const agenda = new Agenda({
 
 **Custom backend:**
 
-You can implement a custom backend by implementing the `AgendaBackend` interface. See [Custom Database Driver](docs/custom-database-driver.md) for details.
+You can implement a custom backend by implementing the `AgendaBackend` interface. See [Custom Database Driver](docs/custom-database-driver.md) for details. To check it, run the conformance suites from [`@agendajs/testing`](packages/testing) against it.
 
 ```js
 const agenda = new Agenda({ backend: myCustomBackend });

@@ -1,0 +1,55 @@
+{
+  "name": "@agendajs/testing",
+  "version": "6.2.9",
+  "description": "Conformance test suites for Agenda backends, notification channels and job loggers",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b && tsc -p tsconfig.test.json",
+    "test": "vitest run"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git://github.com/agenda/agenda",
+    "directory": "packages/testing"
+  },
+  "keywords": [
+    "agenda",
+    "job",
+    "scheduler",
+    "testing",
+    "conformance",
+    "vitest"
+  ],
+  "license": "MIT",
+  "bugs": {
+    "url": "https://github.com/agenda/agenda/issues"
+  },
+  "peerDependencies": {
+    "agenda": "workspace:^",
+    "vitest": ">=3.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.18",
+    "agenda": "workspace:*",
+    "vitest": "^3.2.4"
+  }
+}

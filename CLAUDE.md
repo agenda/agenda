@@ -11,6 +11,7 @@ This is a pnpm monorepo with the following packages:
 - `packages/mongo-backend` - MongoDB backend (published as "@agendajs/mongo-backend" on npm)
 - `packages/postgres-backend` - PostgreSQL backend (published as "@agendajs/postgres-backend" on npm)
 - `packages/redis-backend` - Redis backend (published as "@agendajs/redis-backend" on npm)
+- `packages/testing` - Conformance test suites for backends (published as "@agendajs/testing" on npm, versioned in lockstep with `agenda` via a changesets `fixed` group)
 - `packages/agendash` - Placeholder for dashboard integration
 
 ## Common Commands

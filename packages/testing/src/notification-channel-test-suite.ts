@@ -6,7 +6,7 @@
  *
  * Usage:
  * ```typescript
- * import { notificationChannelTestSuite } from 'agenda/test/shared';
+ * import { notificationChannelTestSuite } from '@agendajs/testing';
  *
  * notificationChannelTestSuite({
  *   name: 'PostgresNotificationChannel',
@@ -22,8 +22,8 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import type { NotificationChannel, JobNotification, JobId, JobStateNotification, JobStateType } from '../../src/index.js';
-import { toJobId } from '../../src/index.js';
+import type { NotificationChannel, JobNotification, JobId, JobStateNotification, JobStateType } from 'agenda';
+import { toJobId } from 'agenda';
 import { delay } from './test-utils.js';
 
 export interface NotificationChannelTestConfig {
