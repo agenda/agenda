@@ -7,7 +7,7 @@ import {
 	PostgresJobLogger,
 	getDropTableSQL
 } from '../src/index.js';
-import { fullAgendaTestSuite, jobLoggerTestSuite } from 'agenda/testing';
+import { fullAgendaTestSuite, jobLoggerTestSuite } from '@agendajs/testing';
 
 /**
  * PostgreSQL backend tests.

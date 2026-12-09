@@ -471,6 +471,50 @@ const agenda = new Agenda({
 });
 ```
 
+## Testing Your Backend
+
+`@agendajs/testing` contains the conformance suites the official backends run against. Install it as a dev dependency, together with [vitest](https://vitest.dev), which the suites use:
+
+```bash
+npm install --save-dev @agendajs/testing vitest
+```
+
+Release versions of `@agendajs/testing` match `agenda`. Install the version that matches the `agenda` version your backend supports, so the suites test the behavior of that version.
+
+Call `fullAgendaTestSuite` from a test file. It runs the repository, scheduling and processing, concurrency, retry, backoff, debounce and `removeOnComplete` suites against your backend:
+
+```typescript
+import { fullAgendaTestSuite } from '@agendajs/testing';
+import { SQLiteBackend } from '../src/index.js';
+
+fullAgendaTestSuite({
+  name: 'SQLite',
+  createBackend: async () => {
+    const backend = new SQLiteBackend({ path: './test.db' });
+    await backend.connect();
+    return backend;
+  },
+  cleanupBackend: async backend => {
+    await backend.disconnect();
+  },
+  clearJobs: async backend => {
+    // Delete every job from storage, e.g. DELETE FROM agenda_jobs
+    await (backend as SQLiteBackend).deleteAllJobs();
+  }
+});
+```
+
+Options:
+
+- `skip` turns off individual suites, for example `skip: { debounce: true }` while a feature is not implemented yet.
+- `createNotificationChannel` and `cleanupNotificationChannel` also run the scheduling tests with your notification channel attached.
+- `forkHelper` runs the fork-mode tests. They need a helper script that creates an `Agenda` with your backend in the child process. See [the MongoDB fork helper](https://github.com/agenda/agenda/blob/main/packages/mongo-backend/test/helpers/forkHelper.ts) for an example. Without `forkHelper`, the fork-mode tests are skipped.
+
+The suites are also exported one by one (`repositoryTestSuite`, `agendaTestSuite`, `jobProcessorTestSuite`, `retryTestSuite`, `backoffTestSuite`, `debounceTestSuite`, `removeOnCompleteTestSuite`). Two suites are not part of `fullAgendaTestSuite` and are run on their own:
+
+- `notificationChannelTestSuite` tests a `NotificationChannel` implementation.
+- `jobLoggerTestSuite` tests a `JobLogger` implementation.
+
 ## Reference Implementations
 
 For complete implementation examples, see the source code of the official backend packages:

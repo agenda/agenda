@@ -2,7 +2,7 @@
  * Shared test utilities for Agenda test suites
  */
 
-import type { Agenda, AgendaEventName } from '../../src/index.js';
+import type { Agenda, AgendaEventName } from 'agenda';
 
 /**
  * Promise-based delay utility

@@ -5,7 +5,7 @@
  *
  * Usage:
  * ```typescript
- * import { retryTestSuite } from 'agenda/test/retry.test';
+ * import { retryTestSuite } from '@agendajs/testing';
  *
  * retryTestSuite({
  *   name: 'Retry with MongoDB',
@@ -17,8 +17,8 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
-import type { AgendaBackend } from '../../src/index.js';
-import { Agenda } from '../../src/index.js';
+import type { AgendaBackend } from 'agenda';
+import { Agenda } from 'agenda';
 
 export interface RetryTestConfig {
 	/** Name for the test suite */

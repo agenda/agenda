@@ -1,10 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
 import type { ForkOptions } from 'child_process';
-import type { AgendaBackend, NotificationChannel } from '../../src/index.js';
-import { Agenda } from '../../src/index.js';
-import { Job } from '../../src/Job.js';
+import type { AgendaBackend, NotificationChannel } from 'agenda';
+import { Agenda, Job } from 'agenda';
 import { delay, waitForEvent, waitForEvents, runJobAndWait } from './test-utils.js';
-import someJobDefinition from '../fixtures/someJobDefinition.js';
+import someJobDefinition from './someJobDefinition.js';
 
 export interface ForkHelperConfig {
 	/** Path to the fork helper script (relative to cwd) */

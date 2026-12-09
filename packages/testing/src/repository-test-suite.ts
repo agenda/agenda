@@ -6,7 +6,7 @@
  *
  * Usage:
  * ```typescript
- * import { repositoryTestSuite } from 'agenda/test/shared';
+ * import { repositoryTestSuite } from '@agendajs/testing';
  *
  * repositoryTestSuite({
  *   name: 'PostgresJobRepository',
@@ -23,7 +23,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import type { JobRepository, JobParameters, JobsSort } from '../../src/index.js';
+import type { JobRepository, JobParameters, JobsSort } from 'agenda';
 
 export interface RepositoryTestConfig {
 	/** Name for the test suite */

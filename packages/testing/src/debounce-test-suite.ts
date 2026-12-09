@@ -5,8 +5,8 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
-import type { AgendaBackend } from '../../src/index.js';
-import { Agenda } from '../../src/index.js';
+import type { AgendaBackend } from 'agenda';
+import { Agenda } from 'agenda';
 
 export interface DebounceTestConfig {
 	/** Name for the test suite */

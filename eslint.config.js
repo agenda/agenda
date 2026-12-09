@@ -29,7 +29,7 @@ export default tseslint.config(
 		}
 	},
 	{
-		files: ['**/*.test.ts', '**/test/**/*.ts'],
+		files: ['**/*.test.ts', '**/test/**/*.ts', 'packages/testing/src/**/*.ts'],
 		languageOptions: {
 			globals: { ...globals.mocha }
 		},

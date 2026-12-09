@@ -1,11 +1,10 @@
 /**
- * Tests for InMemoryNotificationChannel using the shared test suite
- *
- * MongoDB repository tests have been moved to @agendajs/mongo-backend package.
+ * Runs the notification channel suite against InMemoryNotificationChannel,
+ * which keeps the suite itself covered by this package's own tests.
  */
 
-import { InMemoryNotificationChannel } from '../src/index.js';
-import { notificationChannelTestSuite } from './shared/index.js';
+import { InMemoryNotificationChannel } from 'agenda';
+import { notificationChannelTestSuite } from '../src/index.js';
 
 // ============================================================================
 // InMemoryNotificationChannel Tests using Shared Suite
