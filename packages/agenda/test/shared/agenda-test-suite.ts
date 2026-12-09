@@ -1356,8 +1356,12 @@ export function agendaTestSuite(config: AgendaTestConfig): void {
 
 				await agenda.start();
 
-				// Set up listener before scheduling to avoid race condition
-				const startEvent = waitForEvent(agenda, 'start:drain-test');
+				// drain() stops taking new work and waits only for jobs that are already
+				// running, so wait until all three have started. Waiting for the first start
+				// only raced: a job that was not locked yet, or locked but not started yet,
+				// is (correctly) not run by drain().
+				// Set up the listener before scheduling to avoid a race condition.
+				const allStarted = waitForEvents(agenda, 'start:drain-test', 3);
 
 				// Schedule multiple jobs
 				await Promise.all([
@@ -1366,8 +1370,7 @@ export function agendaTestSuite(config: AgendaTestConfig): void {
 					agenda.now('drain-test')
 				]);
 
-				// Wait for at least one job to start
-				await startEvent;
+				await allStarted;
 
 				// Drain should wait for all to complete
 				const result = await agenda.drain();
