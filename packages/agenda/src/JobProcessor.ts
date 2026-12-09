@@ -636,6 +636,20 @@ export class JobProcessor {
 						}
 					}
 				}
+			} else {
+				// The lock expired while the job waited in the local queue, so it is not ours anymore
+				// (the expired-lock recovery re-locks it). Forget it locally as well, otherwise it keeps
+				// counting against lockLimit and the job type is never locked again by this worker.
+				log.extend('jobProcessing')(
+					'[%s:%s] lock expired while waiting in the local queue, dropping it',
+					job.attrs.name,
+					job.attrs._id
+				);
+				const lockedJobIndex = this.lockedJobs.indexOf(job);
+				if (lockedJobIndex !== -1) {
+					this.lockedJobs.splice(lockedJobIndex, 1);
+					this.updateStatus(job.attrs.name, 'locked', -1);
+				}
 			}
 
 			handledJobs.push(job.attrs._id);
