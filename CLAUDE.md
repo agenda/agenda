@@ -103,6 +103,8 @@ All backends are separate packages:
 - `normal` - Regular job, can have multiple instances
 - `single` - Only one instance in DB (used by `.every()`)
 
+Failure behavior (crashes, lock expiry, deploys, missed runs, DST) is documented in `docs/guarantees.md`. Update it when changing locking, scheduling or retry behavior.
+
 ### Testing
 
 Tests use mongodb-memory-server for isolation. Test helper at `packages/agenda/test/helpers/mock-mongodb.ts`:
