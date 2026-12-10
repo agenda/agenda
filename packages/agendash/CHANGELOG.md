@@ -1,5 +1,15 @@
 # agendash
 
+## 9.0.0
+
+### Patch Changes
+
+- Updated dependencies [dc2b21b]
+- Updated dependencies [c71faf5]
+- Updated dependencies [9e47cce]
+- Updated dependencies [215dd8a]
+  - agenda@6.3.0
+
 ## 8.2.7
 
 ### Patch Changes

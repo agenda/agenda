@@ -1,5 +1,17 @@
 # @agendajs/redis-backend
 
+## 4.0.0
+
+### Patch Changes
+
+- 796bdc4: Serialize concurrent `unique()` saves per job name and unique values. Saving the same unique job concurrently (also from different processes) could insert duplicates or compute debounce state from a stale read, because the backends looked up the matching job and wrote it in separate steps. Each backend now holds a short per-key lock around that lookup and write: a transaction-scoped advisory lock on PostgreSQL, a lock document in the `<collection>_uniqueLocks` collection on MongoDB, and a `SET NX PX` key on Redis. On MongoDB, debounced saves now also update the job they read instead of the first job matching the unique query.
+- dea7894: `unlockJob()` now releases a job's lock only while it is still the lock the caller holds (`job.lockedAt`), the same compare-and-set the start, `touch()` and end writes already use. Agenda calls `unlockJob()` to hand back a job it locked but will not run yet. If that lock had expired in the meantime (a slow database, clock skew between hosts) and another worker re-locked the job, the release cleared the other worker's lock, so a third worker could pick up the same job while that worker still held it. A call without `lockedAt` still unlocks unconditionally. On Redis the check and the release now run in one Lua script. The `@agendajs/testing` repository suite checks this behavior.
+- Updated dependencies [dc2b21b]
+- Updated dependencies [c71faf5]
+- Updated dependencies [9e47cce]
+- Updated dependencies [215dd8a]
+  - agenda@6.3.0
+
 ## 3.0.10
 
 ### Patch Changes
