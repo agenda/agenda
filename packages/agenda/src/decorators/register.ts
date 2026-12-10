@@ -153,11 +153,14 @@ function scheduleEveryJobsOnReady(agenda: Agenda, pendingJobs: PendingEveryJob[]
 	// so this schedules immediately if agenda is already started and otherwise
 	// waits for readiness. Using once('ready') here would silently drop the
 	// schedule when registerJobs is called after agenda has already become ready.
-	agenda.ready
-		.then(() => scheduleJobs())
-		.catch(err => {
-			agenda.emit('error', err);
-		});
+	// A failed connect is reported by Agenda itself ('error' event, rejected `ready`).
+	agenda.ready.then(
+		() =>
+			scheduleJobs().catch(err => {
+				agenda.emit('error', err);
+			}),
+		() => {}
+	);
 }
 
 /**
