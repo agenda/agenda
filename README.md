@@ -1954,7 +1954,7 @@ function removeJobWorker(id) {
 
 Agenda emits an [error event](#agenda-events) when no database connection is available on each [process tick](#processeveryinterval), allowing you to handle connection issues without restarting the application.
 
-If you are using a notification channel, it includes built-in reconnection logic with configurable retry attempts and exponential backoff. See the [Notification Channel](#notification-channel-real-time-job-processing) section for details.
+If you are using a notification channel, it includes built-in reconnection logic with configurable retry attempts and exponential backoff. See the [Notification Channel](#real-time-notifications) section for details.
 
 # Example Project Structure
 
