@@ -26,7 +26,10 @@ should be idempotent.
   `JobLockLostError` and the final state is not saved.
 - Workers prefetch: a worker may lock jobs that are due within the next `processEvery`
   and hold them in a local queue. A job whose lock expires while it waits in that queue is
-  dropped locally and never started by that worker.
+  dropped locally and never started by that worker. When a worker hands back a prefetched
+  job during processing (lock limit reached, or the job is not due yet), it releases the
+  lock only while that lock is still its own; `stop()` and `drain()` release prefetched
+  jobs with `unlockJobs()`, which does not check the owner.
 
 ## Scenarios
 
