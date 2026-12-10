@@ -31,14 +31,21 @@ const log = debug('agenda:mongo:logger');
 export class MongoJobLogger implements JobLogger {
 	private collection!: Collection;
 	private readonly collectionName: string;
-	private initialized = false;
+	private readonly ensureIndex: boolean;
+	private indexesPromise?: Promise<void>;
 
-	constructor(options?: { db?: Db; collectionName?: string } | string) {
+	/**
+	 * @param options - `db` to log to, `collectionName` (default `agenda_logs`) and
+	 *   `ensureIndex` (default `true`): whether to create the collection's indexes on the first write
+	 */
+	constructor(options?: { db?: Db; collectionName?: string; ensureIndex?: boolean } | string) {
 		if (typeof options === 'string') {
 			// Legacy: constructor(collectionName)
 			this.collectionName = options;
+			this.ensureIndex = true;
 		} else {
 			this.collectionName = options?.collectionName ?? 'agenda_logs';
+			this.ensureIndex = options?.ensureIndex ?? true;
 			if (options?.db) {
 				this.collection = options.db.collection(this.collectionName);
 			}
@@ -46,19 +53,29 @@ export class MongoJobLogger implements JobLogger {
 	}
 
 	/**
-	 * Set the database instance and initialize the collection.
-	 * Called by MongoBackend after the repository connects,
-	 * or automatically when a db is provided in the constructor.
+	 * Set the database instance. Called by MongoBackend after the repository connects.
+	 * The collection and its indexes are only created on the first log entry, so a backend
+	 * whose logging is never enabled does not create them.
 	 */
 	async setDb(db: Db): Promise<void> {
 		this.collection = db.collection(this.collectionName);
-		await this.ensureIndexes();
+		this.indexesPromise = undefined;
 	}
 
-	private async ensureIndexes(): Promise<void> {
-		if (this.initialized || !this.collection) return;
-		this.initialized = true;
+	private ensureIndexes(): Promise<void> {
+		if (!this.collection || !this.ensureIndex) {
+			return Promise.resolve();
+		}
+		if (!this.indexesPromise) {
+			this.indexesPromise = this.createIndexes().catch(err => {
+				this.indexesPromise = undefined;
+				throw err;
+			});
+		}
+		return this.indexesPromise;
+	}
 
+	private async createIndexes(): Promise<void> {
 		log('creating indexes for %s collection', this.collectionName);
 		await this.collection.createIndex(
 			{ timestamp: -1 },
@@ -81,7 +98,11 @@ export class MongoJobLogger implements JobLogger {
 			return;
 		}
 
-		await this.ensureIndexes();
+		try {
+			await this.ensureIndexes();
+		} catch (err) {
+			log('failed to create indexes for %s collection: %O', this.collectionName, err);
+		}
 		await this.collection.insertOne({ ...entry });
 	}
 

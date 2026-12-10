@@ -30,7 +30,10 @@ export type MongoBackendConfig = MongoConnectionConfig & {
 	/** Collection name for jobs (default: 'agendaJobs') */
 	collection?: string;
 
-	/** Whether to create indexes on connect (default: true) */
+	/**
+	 * Whether to create indexes (default: true): the jobs index on connect, and the log
+	 * collection's indexes on its first log entry
+	 */
 	ensureIndex?: boolean;
 
 	/** Sort order for job queries */

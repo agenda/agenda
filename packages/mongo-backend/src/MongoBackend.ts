@@ -52,7 +52,10 @@ export class MongoBackend implements AgendaBackend {
 		});
 
 		// Always create the logger (lightweight; only initializes on first use when Agenda activates it)
-		this._logger = new MongoJobLogger(config.logCollection);
+		this._logger = new MongoJobLogger({
+			collectionName: config.logCollection,
+			ensureIndex: config.ensureIndex
+		});
 	}
 
 	get repository(): JobRepository {
@@ -81,7 +84,7 @@ export class MongoBackend implements AgendaBackend {
 	async connect(): Promise<void> {
 		await this._repository.connect();
 
-		// Initialize the job logger with the shared database connection
+		// Share the connection with the job logger (it creates its collection on first use)
 		await this._logger.setDb(this._repository.getDb());
 	}
 
