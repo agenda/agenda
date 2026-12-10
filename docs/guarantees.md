@@ -23,7 +23,8 @@ should be idempotent.
 - Every write a worker makes under a lock (start, `touch()`, end) is a compare-and-set on
   the `lockedAt` it holds. Once another worker has re-claimed the job, or the job was
   unlocked or removed, the old worker's writes do nothing: `touch()` throws
-  `JobLockLostError` and the final state is not saved.
+  `JobLockLostError` and the final state is not saved. `touch()` after the run ended
+  throws `JobLockLostError` too, instead of locking the job again.
 - Workers prefetch: a worker may lock jobs that are due within the next `processEvery`
   and hold them in a local queue. A job whose lock expires while it waits in that queue is
   dropped locally and never started by that worker. When a worker hands back a prefetched

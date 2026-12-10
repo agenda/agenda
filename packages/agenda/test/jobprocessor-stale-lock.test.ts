@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { Agenda, JobLockLostError } from '../src/index.js';
-import type { AgendaBackend } from '../src/index.js';
+import type { AgendaBackend, Job } from '../src/index.js';
 import type {
 	JobRepository,
 	RemoveJobsOptions,
@@ -372,6 +372,69 @@ describe('JobProcessor lock ownership', () => {
 		expect(stored.lastFinishedAt).toBeInstanceOf(Date);
 		// the end of the run released the lock
 		expect(stored.lockedAt).toBeUndefined();
+	}, 20000);
+
+	it('keeps its lock when a touch() write fails', async () => {
+		const { agenda, repo, errors } = setup();
+
+		// the first touch() write fails before it reaches the database (e.g. a network error)
+		const realSave = repo.saveJobState.bind(repo);
+		let failed = false;
+		repo.saveJobState = async (job, options) => {
+			if (!failed && job.progress === 10) {
+				failed = true;
+				throw new Error('network error');
+			}
+			return realSave(job, options);
+		};
+
+		const touchErrors: unknown[] = [];
+		let progressAfterFailedTouch: number | null | undefined = -1;
+		agenda.define('task', async job => {
+			for (const progress of [10, 20]) {
+				try {
+					await job.touch(progress);
+				} catch (error) {
+					touchErrors.push(error);
+					progressAfterFailedTouch = job.attrs.progress;
+				}
+			}
+		});
+
+		seedDue(repo, '10', 'task');
+		await agenda.start();
+		await delay(500);
+		await agenda.stop();
+
+		// only the failed write reports an error: progress is rolled back, and the next touch() and end write still hold the lock
+		expect(touchErrors).toHaveLength(1);
+		expect((touchErrors[0] as Error).message).toBe('network error');
+		expect(progressAfterFailedTouch).toBeUndefined();
+		expect(errors).toEqual([]);
+		const stored = repo.stored('10')!;
+		expect(stored.progress).toBe(20);
+		expect(stored.lastFinishedAt).toBeInstanceOf(Date);
+		expect(stored.lockedAt).toBeUndefined();
+	}, 20000);
+
+	it('does not lock the job again when touch() is called after the run ended', async () => {
+		const { agenda, repo } = setup();
+
+		let finishedJob: Job | undefined;
+		agenda.define('task', async job => {
+			finishedJob = job;
+		});
+
+		seedDue(repo, '11', 'task');
+		await agenda.start();
+		await delay(500);
+
+		expect(finishedJob).toBeDefined();
+		expect(repo.stored('11')!.lockedAt).toBeUndefined();
+		await expect(finishedJob!.touch()).rejects.toBeInstanceOf(JobLockLostError);
+		expect(repo.stored('11')!.lockedAt).toBeUndefined();
+
+		await agenda.stop();
 	}, 20000);
 });
 

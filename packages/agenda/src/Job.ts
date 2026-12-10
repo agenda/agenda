@@ -35,6 +35,9 @@ export class Job<DATA = unknown | void> {
 	 */
 	private canceled?: Error | true;
 
+	/** Set by the end write of run(): the lock is released, touch() must not take it again. */
+	private runEnded = false;
+
 	getCanceledMessage() {
 		return typeof this.canceled === 'object'
 			? this.canceled?.message || this.canceled
@@ -509,6 +512,7 @@ export class Job<DATA = unknown | void> {
 	/**
 	 * Updates "lockedAt" time so the job does not get picked up again
 	 * @param progress 0 to 100
+	 * @throws JobLockLostError if the lock is no longer this worker's, including after the run ended
 	 */
 	async touch(progress?: number): Promise<void> {
 		if (this.canceled) {
@@ -516,9 +520,16 @@ export class Job<DATA = unknown | void> {
 		}
 
 		await this.serializeLockWrite(async () => {
+			// The run released the lock: writing lockedAt now would lock the job again.
+			if (this.runEnded) {
+				throw new JobLockLostError(
+					`job ${this.attrs.name} (${this.attrs._id}) has finished, its lock was released`
+				);
+			}
 			// The lock we hold. A touch on a job that is not locked (e.g. one loaded with
 			// agenda.queryJobs) stays an unconditional write.
 			const heldLockedAt = this.attrs.lockedAt;
+			const previousProgress = this.attrs.progress;
 			this.attrs.lockedAt = new Date();
 			// Only update progress when a value is supplied; bare touch() (keep-alive)
 			// must not wipe a previously reported progress value.
@@ -526,12 +537,26 @@ export class Job<DATA = unknown | void> {
 				this.attrs.progress = progress;
 			}
 
-			const saved = await this.agenda.db.saveJobState(this.attrs, {
-				lastModifiedBy: this.agenda.attrs.name || undefined,
-				expectedLockedAt: heldLockedAt
-			});
+			let saved: void | boolean;
+			try {
+				saved = await this.agenda.db.saveJobState(this.attrs, {
+					lastModifiedBy: this.agenda.attrs.name || undefined,
+					expectedLockedAt: heldLockedAt
+				});
+			} catch (error) {
+				// A failed write usually did not land: keep expecting the lock the database still has,
+				// so the next touch() and the end write can still match it.
+				this.attrs.lockedAt = heldLockedAt;
+				if (progress !== undefined) {
+					this.attrs.progress = previousProgress;
+				}
+				throw error;
+			}
 			if (saved === false) {
 				this.attrs.lockedAt = heldLockedAt;
+				if (progress !== undefined) {
+					this.attrs.progress = previousProgress;
+				}
 				throw new JobLockLostError(
 					`job ${this.attrs.name} (${this.attrs._id}) lost its lock: it was re-locked by another worker, unlocked or removed`
 				);
@@ -697,14 +722,21 @@ export class Job<DATA = unknown | void> {
 			// Refresh the lock with the start write, so the lock lifetime counts from the start of the
 			// run, but only if the lock is still ours: if it expired and another worker re-locked
 			// the job, that worker runs it and we must not.
+			this.runEnded = false;
 			const lockedAtBeforeStart = this.attrs.lockedAt;
 			if (lockedAtBeforeStart) {
 				this.attrs.lockedAt = new Date();
 			}
-			const saved = await this.agenda.db.saveJobState(this.attrs, {
-				lastModifiedBy: this.agenda.attrs.name || undefined,
-				expectedLockedAt: lockedAtBeforeStart
-			});
+			let saved: void | boolean;
+			try {
+				saved = await this.agenda.db.saveJobState(this.attrs, {
+					lastModifiedBy: this.agenda.attrs.name || undefined,
+					expectedLockedAt: lockedAtBeforeStart
+				});
+			} catch (error) {
+				this.attrs.lockedAt = lockedAtBeforeStart;
+				throw error;
+			}
 			if (saved === false) {
 				this.attrs.lockedAt = lockedAtBeforeStart;
 				throw new JobLockLostError(
@@ -850,6 +882,7 @@ export class Job<DATA = unknown | void> {
 					// not see, so for forked jobs the write stays unconditional.
 					const heldLockedAt = this.attrs.fork ? undefined : this.attrs.lockedAt;
 					this.attrs.lockedAt = undefined;
+					this.runEnded = true;
 					return this.agenda.db.saveJobState(this.attrs, {
 						lastModifiedBy: this.agenda.attrs.name || undefined,
 						expectedLockedAt: heldLockedAt
