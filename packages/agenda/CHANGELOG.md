@@ -1,5 +1,26 @@
 # agenda
 
+## 6.3.0
+
+### Minor Changes
+
+- 9e47cce: Add `job.signal`, an `AbortSignal` that is aborted when a running job is canceled, with the cancel error as its `reason`. Until now an in-process handler only learned about a cancellation when it called `touch()`, so a job whose lock had expired kept running while another worker could pick it up again.
+
+  The signal is aborted when the job's lock expires while it runs, when `agenda.stop()` is called while it runs, and when `agenda.drain()` times out or is aborted while it still runs. `drain()` does not cancel the jobs it waits for. `touch()` still throws once a job is canceled, and forked jobs still get a `'cancel'` message.
+
+  A job canceled because its lock expired now keeps its running slot until its handler returns. Before, the slot was freed right away while the handler kept running, so a worker could run more jobs than `concurrency` and `maxConcurrency` allow. A handler that ignores the signal and never returns now keeps its slot until the process restarts.
+
+### Patch Changes
+
+- dc2b21b: Publish the backend conformance suites as `@agendajs/testing`, so custom backends can run the same tests as the official ones. Install it as a dev dependency together with `vitest`. Its release versions match `agenda`.
+
+  `agenda` no longer declares the `agenda/testing` export. It pointed at files that were never included in the published package, so it only worked inside the Agenda repository.
+
+- c71faf5: Report a failed backend `connect()`. Before, the rejection was not handled: `agenda.ready` and every call waiting for it (`start()`, `every()`, `now()`, ...) waited forever, the constructor callback was never called, and Node.js reported an unhandled rejection, which ends the process by default. Now `agenda.ready` rejects with the connect error, so do the calls waiting for it, the constructor callback receives the error, and Agenda emits an `error` event.
+- 215dd8a: Keep `job.touch()` from breaking the lock the job holds:
+  - When the `touch()` write fails (for example with a network error), the job keeps expecting the lock that is still in the database. Before, it expected the new `lockedAt` that was never written, so every later `touch()` threw `JobLockLostError` and the end of the run neither saved the job's state nor released its lock. A failed start write likewise keeps the lock the database still has.
+  - `touch()` called after the run ended throws `JobLockLostError`. Before, it wrote a new `lockedAt` without a compare-and-set, which locked the finished job again until its lock expired.
+
 ## 6.2.9
 
 ### Patch Changes
