@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from
 import type { ForkOptions } from 'child_process';
 import type { AgendaBackend, NotificationChannel } from 'agenda';
 import { Agenda, Job } from 'agenda';
-import { delay, waitForEvent, waitForEvents, runJobAndWait } from './test-utils.js';
+import { delay, waitForEvent, waitForEvents, runJobAndWait, startAndWaitForEvent } from './test-utils.js';
 import someJobDefinition from './someJobDefinition.js';
 
 export interface ForkHelperConfig {
@@ -1890,28 +1890,21 @@ export function agendaTestSuite(config: AgendaTestConfig): void {
 			});
 		});
 
-		// Fork mode tests - skip if configured to skip or if forkHelper is not provided
 		if (!config.skip?.forkMode && config.forkHelper) {
 			describe('fork mode', () => {
-				let agendaFork: Agenda | undefined;
+				let agendaFork: Agenda;
 
-				afterEach(async () => {
-					if (agendaFork) {
-						await agendaFork.stop();
-						agendaFork = undefined;
-					}
+				beforeEach(async () => {
+					agendaFork = new Agenda({ backend, forkHelper: config.forkHelper });
+					await agendaFork.ready;
 				});
 
-				it('should run a job in fork mode', async () => {
-					agendaFork = new Agenda({
-						backend,
-						forkHelper: config.forkHelper
-					});
-					await agendaFork.ready;
+				afterEach(async () => {
+					await agendaFork.stop();
+				});
 
-					expect(agendaFork.forkHelper?.path).toBe(config.forkHelper!.path);
-
-					const job = agendaFork.create('some job');
+				async function runForkJob(data?: { failIt: 'error' | 'die' }) {
+					const job = agendaFork.create('some job', data);
 					job.forkMode(true);
 					job.schedule('now');
 					await job.save();
@@ -1920,49 +1913,24 @@ export function agendaTestSuite(config: AgendaTestConfig): void {
 					expect(jobData).toBeDefined();
 					expect(jobData?.fork).toBe(true);
 
-					// Initialize job definition
 					someJobDefinition(agendaFork);
+					await startAndWaitForEvent(agendaFork, 'complete:some job');
 
-					const completePromise = waitForEvent(agendaFork, 'complete:some job', 10000);
-					await agendaFork.start();
-					await completePromise;
+					const result = await backend.repository.getJobById(job.attrs._id!);
+					expect(result?.lastFinishedAt).toBeDefined();
+					return result;
+				}
 
-					const jobDataFinished = await backend.repository.getJobById(job.attrs._id!);
-					expect(jobDataFinished?.lastFinishedAt).toBeDefined();
+				it('should run a job in fork mode', async () => {
+					expect(agendaFork.forkHelper?.path).toBe(config.forkHelper!.path);
+					const jobDataFinished = await runForkJob();
 					expect(jobDataFinished?.failReason).toBeUndefined();
 					expect(jobDataFinished?.failCount).toBeUndefined();
 				});
 
 				it('should handle job failure in fork mode', async () => {
-					agendaFork = new Agenda({
-						backend,
-						forkHelper: config.forkHelper
-					});
-					await agendaFork.ready;
-
-					const job = agendaFork.create('some job', { failIt: 'error' });
-					job.forkMode(true);
-					job.schedule('now');
-					await job.save();
-
-					const jobData = await backend.repository.getJobById(job.attrs._id!);
-					expect(jobData).toBeDefined();
-					expect(jobData?.fork).toBe(true);
-
-					// Initialize job definition
-					someJobDefinition(agendaFork);
-
-					const completePromise = waitForEvent(agendaFork, 'complete:some job', 10000);
-					await agendaFork.start();
-					await completePromise;
-
-					const jobDataFinished = await backend.repository.getJobById(job.attrs._id!);
-					expect(jobDataFinished?.lastFinishedAt).toBeDefined();
+					const jobDataFinished = await runForkJob({ failIt: 'error' });
 					expect(jobDataFinished?.failReason).not.toBeUndefined();
-					// failReason must be the real error message string, not a serialized
-					// Error object. JSON.stringify(error) yields "{}", which would be
-					// persisted as an empty object (losing the message and violating the
-					// `failReason: string` type). The fork helper sends `err.message`.
 					expect(typeof jobDataFinished?.failReason).toBe('string');
 					expect((jobDataFinished?.failReason as string).length).toBeGreaterThan(0);
 					expect(jobDataFinished?.failReason).not.toBe('{}');
@@ -1970,30 +1938,7 @@ export function agendaTestSuite(config: AgendaTestConfig): void {
 				});
 
 				it('should handle process exit in fork mode', async () => {
-					agendaFork = new Agenda({
-						backend,
-						forkHelper: config.forkHelper
-					});
-					await agendaFork.ready;
-
-					const job = agendaFork.create('some job', { failIt: 'die' });
-					job.forkMode(true);
-					job.schedule('now');
-					await job.save();
-
-					const jobData = await backend.repository.getJobById(job.attrs._id!);
-					expect(jobData).toBeDefined();
-					expect(jobData?.fork).toBe(true);
-
-					// Initialize job definition
-					someJobDefinition(agendaFork);
-
-					const completePromise = waitForEvent(agendaFork, 'complete:some job', 10000);
-					await agendaFork.start();
-					await completePromise;
-
-					const jobDataFinished = await backend.repository.getJobById(job.attrs._id!);
-					expect(jobDataFinished?.lastFinishedAt).toBeDefined();
+					const jobDataFinished = await runForkJob({ failIt: 'die' });
 					expect(jobDataFinished?.failReason).not.toBeUndefined();
 					expect(jobDataFinished?.failCount).toBe(1);
 				});

@@ -1,4 +1,6 @@
-import { describe, it, expect, vi } from 'vitest';
+import { fork, type ChildProcess } from 'child_process';
+import { EventEmitter } from 'events';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { Agenda, Job, JobLockLostError } from '../src/index.js';
 import type { AgendaBackend } from '../src/index.js';
 import type {
@@ -6,7 +8,9 @@ import type {
 	RemoveJobsOptions,
 	SaveJobStateOptions
 } from '../src/types/JobRepository.js';
-import type { JobParameters } from '../src/types/JobParameters.js';
+import { toJobId, type JobParameters } from '../src/types/JobParameters.js';
+
+vi.mock('child_process', () => ({ fork: vi.fn() }));
 
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
@@ -121,7 +125,10 @@ class InMemoryRepository implements JobRepository {
 			return;
 		}
 		const existing = this.store.get(job._id.toString());
-		if (existing && existing.nextRunAt != null) {
+		if (
+			existing?.nextRunAt &&
+			(!job.lockedAt || existing.lockedAt?.getTime() === job.lockedAt.getTime())
+		) {
 			existing.lockedAt = undefined;
 		}
 	}
@@ -735,130 +742,169 @@ describe('Job cancellation signal', () => {
 	}, 20000);
 });
 
-describe('JobProcessor pre-start lock expiration handling', () => {
-	it('skips a queued fork-mode job removed before start without unhandled rejection or leaking its lock slot', async () => {
-		const backend = new InMemoryBackend();
-		const repo = backend.repository;
-		const agenda = new Agenda({
-			backend,
-			processEvery: 500,
-			maxConcurrency: 5,
-			defaultConcurrency: 5,
-			lockLimit: 1,
-			defaultLockLimit: 1
-		});
-		const errors: unknown[] = [];
-		agenda.on('error', err => errors.push(err));
+describe('JobProcessor lock checks', () => {
+	let agenda: Agenda;
+	let repo: InMemoryRepository;
+	let errors: Error[];
+	let ran: string[];
 
-		const ran: string[] = [];
+	function seed(id: string, fork = false, offset = 0) {
+		repo.seed({
+			_id: toJobId(id),
+			name: 'work',
+			type: 'normal',
+			priority: 0,
+			data: {},
+			fork,
+			nextRunAt: new Date(Date.now() + offset)
+		});
+	}
+
+	beforeEach(() => {
+		vi.useFakeTimers();
+		vi.mocked(fork).mockReset();
+		const backend = new InMemoryBackend();
+		repo = backend.repository;
+		agenda = new Agenda({
+			backend,
+			processEvery: 1000,
+			maxConcurrency: 1,
+			lockLimit: 2,
+			forkHelper: { path: 'worker.js' }
+		});
+		errors = [];
+		ran = [];
+		agenda.on('error', error => errors.push(error));
 		agenda.define(
 			'work',
 			async job => {
 				ran.push(job.attrs._id!.toString());
 			},
-			{ lockLifetime: 10000, lockLimit: 1 }
+			{ lockLifetime: 1000 }
 		);
+	});
 
-		// Fork job scheduled slightly ahead within processEvery so it gets locked into jobQueue
-		// and waits on a near-future timer before Job.run() starts.
-		repo.seed({
-			_id: '1' as never,
-			name: 'work',
-			type: 'normal',
-			priority: 0,
-			fork: true,
-			nextRunAt: new Date(Date.now() + 250),
-			data: {}
-		});
+	afterEach(async () => {
+		await agenda.stop();
+		vi.restoreAllMocks();
+		vi.useRealTimers();
+	});
 
+	it('drops a fork job removed while waiting for its scheduled time', async () => {
+		seed('1', true, 250);
 		await agenda.start();
-		// Wait for job '1' to be locked by the initial scan, then remove it before its timer fires.
-		for (let i = 0; i < 40 && !repo.stored('1')?.lockedAt; i += 1) {
-			await delay(5);
-		}
+		await vi.advanceTimersByTimeAsync(1);
 		expect(repo.stored('1')?.lockedAt).toBeInstanceOf(Date);
 		await repo.removeJobs({ id: '1' });
-
-		// Seed a follow-up non-fork job; if job '1' leaked its lockLimit=1 slot, job '2' would never run.
-		repo.seed({
-			_id: '2' as never,
-			name: 'work',
-			type: 'normal',
-			priority: 0,
-			nextRunAt: new Date(Date.now() - 1000),
-			data: {}
-		});
-
-		for (let i = 0; i < 60 && ran.length === 0; i += 1) {
-			await delay(25);
-		}
-		const stats = await agenda.getRunningStats();
-		await agenda.stop();
-
+		await vi.advanceTimersByTimeAsync(250);
+		expect(fork).not.toHaveBeenCalled();
 		expect(errors).toEqual([]);
+		expect((await agenda.getRunningStats()).lockedJobs).toBe(0);
+	});
+
+	it('releases a failed lock check and starts the next job before the next poll', async () => {
+		seed('1', false, -100);
+		seed('2');
+		const failure = new Error('transient db failure');
+		vi.spyOn(Job.prototype, 'isExpired').mockRejectedValueOnce(failure);
+		await agenda.start();
+		await vi.advanceTimersByTimeAsync(10);
+		expect(errors).toEqual([failure]);
 		expect(ran).toEqual(['2']);
-		expect(stats.lockedJobs).toBe(0);
-	}, 10000);
+		expect(repo.stored('1')?.lockedAt).toBeUndefined();
+		expect((await agenda.getRunningStats()).jobStatus?.work.locked).toBe(0);
+	});
 
-	it('catches isExpired() rejections in jobProcessing(), releases local lock state, and continues draining', async () => {
-		const backend = new InMemoryBackend();
-		const repo = backend.repository;
-		const agenda = new Agenda({
-			backend,
-			processEvery: 100,
-			maxConcurrency: 5,
-			defaultConcurrency: 5,
-			lockLimit: 1,
-			defaultLockLimit: 1
+	it('reports the original check error once if unlocking also fails', async () => {
+		seed('1');
+		const failure = new Error('check failed');
+		vi.spyOn(Job.prototype, 'isExpired').mockRejectedValueOnce(failure);
+		const unlock = vi.spyOn(repo, 'unlockJob').mockRejectedValueOnce(new Error('offline'));
+		await agenda.start();
+		await vi.advanceTimersByTimeAsync(10);
+		expect(unlock).toHaveBeenCalledOnce();
+		expect(errors).toEqual([failure]);
+		expect((await agenda.getRunningStats()).lockedJobs).toBe(0);
+	});
+
+	it('preserves a replacement lock when the pre-start check fails', async () => {
+		seed('1');
+		const replacement = new Date(Date.now() + 1);
+		vi.spyOn(Job.prototype, 'isExpired').mockImplementationOnce(async () => {
+			repo.stored('1')!.lockedAt = replacement;
+			throw new Error('check failed');
 		});
-		const errors: Error[] = [];
-		agenda.on('error', err => errors.push(err as Error));
+		await agenda.start();
+		await vi.advanceTimersByTimeAsync(10);
+		expect(repo.stored('1')?.lockedAt).toBe(replacement);
+		expect((await agenda.getRunningStats()).lockedJobs).toBe(0);
+	});
 
-		const ran: string[] = [];
-		agenda.define(
-			'work',
-			async job => {
-				ran.push(job.attrs._id!.toString());
-			},
-			{ lockLifetime: 10000, lockLimit: 1 }
-		);
+	it('finishes draining when a fork job loses its lock during startup', async () => {
+		seed('1', true);
+		repo.saveJobStateDelay = () => 50;
+		await agenda.start();
+		await vi.advanceTimersByTimeAsync(1);
+		expect((await agenda.getRunningStats()).runningJobs).toBe(1);
+		const drain = agenda.drain(200);
+		await repo.removeJobs({ id: '1' });
+		await vi.advanceTimersByTimeAsync(250);
+		expect(await drain).toEqual({ completed: 0, running: 0, timedOut: false, aborted: false });
+		expect(fork).not.toHaveBeenCalled();
+		expect(errors).toEqual([]);
+	});
 
-		const originalIsExpired = Job.prototype.isExpired;
-		const spy = vi.spyOn(Job.prototype, 'isExpired').mockImplementation(async function (this: Job) {
-			if (this.attrs._id?.toString() === '1') {
-				throw new Error('transient db failure');
-			}
-			return originalIsExpired.call(this);
-		});
-
-		try {
-			repo.seed({
-				_id: '1' as never,
-				name: 'work',
-				type: 'normal',
-				priority: 0,
-				nextRunAt: new Date(Date.now() - 2000),
-				data: {}
+	it.each(['stale', 'rejected'])(
+		'ignores a %s status read after the child exits',
+		async outcome => {
+			seed('1', true);
+			const child = new EventEmitter();
+			vi.mocked(fork).mockReturnValueOnce(child as ChildProcess);
+			const query = repo.queryJobs.bind(repo);
+			const read = vi.spyOn(repo, 'queryJobs').mockImplementationOnce(async options => {
+				const snapshot = await query(options);
+				await delay(100);
+				if (outcome === 'rejected') {
+					throw new Error('late read');
+				}
+				return snapshot;
 			});
-			repo.seed({
-				_id: '2' as never,
-				name: 'work',
-				type: 'normal',
-				priority: 0,
-				nextRunAt: new Date(Date.now() - 1000),
-				data: {}
-			});
-
 			await agenda.start();
-			await delay(350);
-			const stats = await agenda.getRunningStats();
-			await agenda.stop();
-
-			expect(errors.some(e => e.message === 'transient db failure')).toBe(true);
-			expect(ran).toEqual(['2']);
-			expect(stats.lockedJobs).toBe(0);
-		} finally {
-			spy.mockRestore();
+			await vi.advanceTimersByTimeAsync(510);
+			expect(read).toHaveBeenCalledOnce();
+			repo.saveJobStateDelay = () => 200;
+			child.emit('close', 0);
+			await vi.advanceTimersByTimeAsync(250);
+			expect(errors).toEqual([]);
+			expect(repo.stored('1')?.lockedAt).toBeUndefined();
+			expect(repo.stored('1')?.lastFinishedAt).toBeInstanceOf(Date);
 		}
-	}, 10000);
+	);
+
+	it.each([true, false])(
+		'keeps the slot and signal intact during the final write (fork=%s)',
+		async forked => {
+			seed('1', forked);
+			const child = new EventEmitter();
+			vi.mocked(fork).mockReturnValueOnce(child as ChildProcess);
+			let signal: AbortSignal | undefined;
+			agenda.on('success', job => {
+				signal = job.signal;
+				repo.saveJobStateDelay = () => 700;
+			});
+			await agenda.start();
+			await vi.advanceTimersByTimeAsync(1);
+			if (forked) {
+				child.emit('close', 0);
+			}
+			await vi.advanceTimersByTimeAsync(550);
+			expect(signal?.aborted).toBe(false);
+			expect(errors).toEqual([]);
+			expect((await agenda.getRunningStats()).runningJobs).toBe(1);
+			await vi.advanceTimersByTimeAsync(200);
+			expect((await agenda.getRunningStats()).runningJobs).toBe(0);
+			expect(repo.stored('1')?.lastFinishedAt).toBeInstanceOf(Date);
+			expect(repo.stored('1')?.lockedAt).toBeUndefined();
+		}
+	);
 });

@@ -38,6 +38,10 @@ export class Job<DATA = unknown | void> {
 	/** Set by the end write of run(): the lock is released, touch() must not take it again. */
 	private runEnded = false;
 
+	get hasRunEnded(): boolean {
+		return this.runEnded;
+	}
+
 	getCanceledMessage() {
 		return typeof this.canceled === 'object'
 			? this.canceled?.message || this.canceled
@@ -401,6 +405,9 @@ export class Job<DATA = unknown | void> {
 
 	private async fetchStatus(): Promise<void> {
 		const result = await this.agenda.db.queryJobs({ id: this.attrs._id?.toString() });
+		if (this.byJobProcessor && this.runEnded) {
+			return;
+		}
 		if (!result.jobs || result.jobs.length === 0) {
 			// @todo: should we just return false instead? a finished job could have been removed from database,
 			// and then this would throw...
@@ -487,11 +494,7 @@ export class Job<DATA = unknown | void> {
 
 	async isExpired(): Promise<boolean> {
 		if (!this.byJobProcessor || (this.attrs.fork && this.forkedChild)) {
-			// For client-side Job handles, or while a forked child process is actively running
-			// (the child can extend lockedAt in the database via touch() without updating this
-			// instance), fetch the real state from the database. Before the child is forked,
-			// local lockedAt is authoritative and Job.run()'s compare-and-set catches external
-			// lock loss or removal without throwing on a missing job.
+			// A forked child can renew the lock without updating the parent.
 			await this.fetchStatus();
 		}
 
