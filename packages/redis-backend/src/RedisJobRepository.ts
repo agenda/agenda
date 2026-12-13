@@ -1197,7 +1197,12 @@ export class RedisJobRepository implements JobRepository {
 						if (debounce) {
 							log('handling debounce with delay: %dms, strategy: %s', debounce.delay, debounce.strategy || 'trailing');
 
-							const existingDebounceStartedAt = jobData.debounceStartedAt && jobData.debounceStartedAt !== 'null'
+							// Trailing: without a nextRunAt the job has already been run, so its start time
+							// belongs to a finished cycle and this save starts a new one. Leading still
+							// needs it after the run, to ignore calls within the window.
+							const cycleEnded =
+								debounce.strategy !== 'leading' && (!jobData.nextRunAt || jobData.nextRunAt === 'null');
+							const existingDebounceStartedAt = !cycleEnded && jobData.debounceStartedAt && jobData.debounceStartedAt !== 'null'
 								? new Date(jobData.debounceStartedAt)
 								: now;
 							const timeSinceStart = now.getTime() - existingDebounceStartedAt.getTime();

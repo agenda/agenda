@@ -348,6 +348,34 @@ export function debounceTestSuite(config: DebounceTestConfig): void {
 				expect(job.attrs.nextRunAt!.getTime()).toBeLessThanOrEqual(Date.now() + 1000);
 				expect(job.attrs.nextRunAt!.getTime()).toBeGreaterThanOrEqual(before + 1000);
 			});
+
+			it('should start a new cycle when the job has already run', async () => {
+				agenda.define('debounceMaxWaitNewCycle', async () => {});
+
+				const job1 = await agenda
+					.create('debounceMaxWaitNewCycle', { key: 'max5', value: 1 })
+					.unique({ 'data.key': 'max5' })
+					.debounce(400, { maxWait: 400 })
+					.save();
+
+				// Simulate the job having run: clear nextRunAt as the processor would.
+				job1.attrs.nextRunAt = null;
+				await agenda.db.saveJobState(job1.attrs, undefined);
+
+				// Wait until maxWait, counted from the first cycle, has elapsed.
+				await new Promise(resolve => setTimeout(resolve, 500));
+
+				const beforeSave = Date.now();
+				const job2 = await agenda
+					.create('debounceMaxWaitNewCycle', { key: 'max5', value: 2 })
+					.unique({ 'data.key': 'max5' })
+					.debounce(400, { maxWait: 400 })
+					.save();
+
+				// The first save of the new cycle waits for the full delay again.
+				expect(job2.attrs.nextRunAt!.getTime() - beforeSave).toBeGreaterThanOrEqual(400);
+				expect(job2.attrs.debounceStartedAt!.getTime()).toBeGreaterThanOrEqual(beforeSave);
+			});
 		});
 
 		describe('debounce with different unique keys', () => {
