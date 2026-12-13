@@ -20,17 +20,19 @@ should be idempotent.
   may claim it again. This is how jobs of crashed workers are recovered.
 - `job.touch()` moves `lockedAt` forward. Long-running jobs must call it more often than
   `lockLifetime` (see [Long-running jobs](#long-running-jobs)).
-- Every write a worker makes under a lock (start, `touch()`, end) is a compare-and-set on
-  the `lockedAt` it holds. Once another worker has re-claimed the job, or the job was
-  unlocked or removed, the old worker's writes do nothing: `touch()` throws
-  `JobLockLostError` and the final state is not saved. `touch()` after the run ended
-  throws `JobLockLostError` too, instead of locking the job again.
+- On backends that honor `expectedLockedAt`, a worker skips startup if another worker
+  has claimed the job or the job was unlocked or removed. Losing the lock also makes
+  `touch()` throw `JobLockLostError` and prevents an in-process job's final write.
+  A forked job's final write is unconditional because the child can renew the lock
+  independently. The worker keeps the slot until the run settles. Calling `touch()`
+  after the run ends throws `JobLockLostError`.
 - Workers prefetch: a worker may lock jobs that are due within the next `processEvery`
   and hold them in a local queue. A job whose lock expires while it waits in that queue is
-  dropped locally and never started by that worker. When a worker hands back a prefetched
-  job during processing (lock limit reached, or the job is not due yet), it releases the
-  lock only while that lock is still its own; `stop()` and `drain()` release prefetched
-  jobs with `unlockJobs()`, which does not check the owner.
+  dropped locally. If checking the lock fails, the worker emits `error`, tries to release
+  its lock and continues processing the queue. If the release fails, the lock can expire
+  normally. When handing back a prefetched job during processing, the worker checks that
+  it still owns the lock. `stop()` and `drain()` release prefetched jobs with
+  `unlockJobs()`, which does not check the owner.
 
 ## Scenarios
 
@@ -72,8 +74,9 @@ Handlers that run long must call `touch()` regularly and should honour `job.sign
 
 - **`agenda.drain()`** stops claiming new jobs, releases the locks of prefetched jobs that
   have not started (so other instances can run them right away), and waits for running jobs
-  to finish without cancelling them. Pass a timeout or an `AbortSignal` to bound the wait;
-  when the timeout passes or the signal aborts, the jobs still running are cancelled
+  to finish without cancelling them. Jobs that lose their lock at startup leave the running
+  queue without counting as completed. Pass a timeout or an `AbortSignal` to bound the wait.
+  When the timeout passes or the signal aborts, the jobs still running are cancelled
   (`job.signal` is aborted). Use this in `SIGTERM` handlers.
 - **`agenda.stop()`** stops claiming new jobs, releases prefetched jobs and cancels running
   jobs (`job.signal` is aborted), but does **not** wait for them. They keep their locks.

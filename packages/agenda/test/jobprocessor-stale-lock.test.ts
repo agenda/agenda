@@ -1,12 +1,16 @@
-import { describe, it, expect } from 'vitest';
-import { Agenda, JobLockLostError } from '../src/index.js';
-import type { AgendaBackend, Job } from '../src/index.js';
+import { fork, type ChildProcess } from 'child_process';
+import { EventEmitter } from 'events';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { Agenda, Job, JobLockLostError } from '../src/index.js';
+import type { AgendaBackend } from '../src/index.js';
 import type {
 	JobRepository,
 	RemoveJobsOptions,
 	SaveJobStateOptions
 } from '../src/types/JobRepository.js';
 import type { JobParameters } from '../src/types/JobParameters.js';
+
+vi.mock('child_process', () => ({ fork: vi.fn() }));
 
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
@@ -733,4 +737,105 @@ describe('Job cancellation signal', () => {
 		// still running when the timeout hit: canceled
 		expect(aborted['2']).toBe(true);
 	}, 20000);
+});
+
+describe('JobProcessor lock checks', () => {
+	let agenda: Agenda;
+	let repo: InMemoryRepository;
+	const errors = vi.fn();
+	let child: EventEmitter;
+
+	beforeEach(() => {
+		vi.useFakeTimers();
+		errors.mockClear();
+		child = new EventEmitter();
+		vi.mocked(fork)
+			.mockClear()
+			.mockReturnValue(child as ChildProcess);
+		const backend = new InMemoryBackend();
+		repo = backend.repository;
+		agenda = new Agenda({
+			backend,
+			processEvery: 1000,
+			maxConcurrency: 1,
+			lockLimit: 2,
+			forkHelper: { path: 'worker.js' }
+		});
+		agenda.on('error', errors);
+		agenda.define('work', async () => {}, { lockLifetime: 1000 });
+	});
+
+	afterEach(async () => {
+		await agenda.stop();
+		vi.restoreAllMocks();
+		vi.useRealTimers();
+	});
+
+	it('releases a failed lock check and runs the next job before the next poll', async () => {
+		const first = await agenda.now('work');
+		const second = await agenda.now('work');
+		const failure = new Error('lock check failed');
+		vi.spyOn(Job.prototype, 'isExpired').mockRejectedValueOnce(failure);
+		await agenda.start();
+		await vi.advanceTimersByTimeAsync(10);
+		expect(errors).toHaveBeenCalledWith(failure);
+		expect(repo.stored(first.attrs._id!)).toMatchObject({ lockedAt: undefined });
+		expect(repo.stored(first.attrs._id!)?.lastFinishedAt).toBeUndefined();
+		expect(repo.stored(second.attrs._id!)?.lastFinishedAt).toBeInstanceOf(Date);
+		expect((await agenda.getRunningStats()).lockedJobs).toBe(0);
+	});
+
+	it('drains a fork job removed from storage before its start write', async () => {
+		repo.saveJobStateDelay = () => 50;
+		const job = await agenda
+			.create('work')
+			.forkMode(true)
+			.schedule(new Date(Date.now() + 100))
+			.save();
+		await agenda.start();
+		await vi.advanceTimersByTimeAsync(1);
+		expect((await agenda.getRunningStats()).queuedJobs).toBe(1);
+		await job.remove();
+		await vi.advanceTimersByTimeAsync(100);
+		expect((await agenda.getRunningStats()).runningJobs).toBe(1);
+		const drain = agenda.drain(200);
+		await vi.advanceTimersByTimeAsync(200);
+		expect(await drain).toEqual({ completed: 0, running: 0, timedOut: false, aborted: false });
+		expect(fork).not.toHaveBeenCalled();
+		expect(errors).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		{ timing: 'before', exitAt: 100, reads: 0 },
+		{ timing: 'during', exitAt: 510, reads: 1 }
+	])(
+		'protects the final write when the child exits $timing a watchdog read',
+		async ({ exitAt, reads }) => {
+			const job = await agenda.create('work').forkMode(true).save();
+			const query = repo.queryJobs.bind(repo);
+			const read = vi.spyOn(repo, 'queryJobs').mockImplementation(async options => {
+				const snapshot = await query(options);
+				await delay(100);
+				return snapshot;
+			});
+			let signal: AbortSignal | undefined;
+			agenda.on('success', finished => {
+				signal = finished.signal;
+			});
+			await agenda.start();
+			await vi.advanceTimersByTimeAsync(exitAt);
+			expect(read).toHaveBeenCalledTimes(reads);
+			repo.saveJobStateDelay = () => 750 - exitAt;
+			child.emit('close', 0);
+			await vi.advanceTimersByTimeAsync(650 - exitAt);
+			expect(signal?.aborted).toBe(false);
+			expect(errors).not.toHaveBeenCalled();
+			expect((await agenda.getRunningStats()).runningJobs).toBe(1);
+			await vi.advanceTimersByTimeAsync(100);
+			expect(repo.stored(job.attrs._id!)).toMatchObject({
+				lockedAt: undefined,
+				lastFinishedAt: expect.any(Date)
+			});
+		}
+	);
 });

@@ -98,6 +98,8 @@ export class JobProcessor {
 
 	private runningJobs: JobWithId[] = [];
 
+	private drainWaiters = new Set<() => void>();
+
 	private lockedJobs: JobWithId[] = [];
 
 	/**
@@ -245,6 +247,7 @@ export class JobProcessor {
 			let timeoutId: ReturnType<typeof setTimeout> | undefined;
 
 			const cleanup = () => {
+				this.drainWaiters.delete(checkComplete);
 				this.agenda.off('complete', completeListener);
 				if (timeoutId) {
 					clearTimeout(timeoutId);
@@ -266,12 +269,8 @@ export class JobProcessor {
 				}
 			};
 
-			// Listen for 'complete' events from the agenda
 			const completeListener = () => {
 				completed++;
-				// Running jobs are removed after the event is emitted,
-				// so we check on next tick
-				setImmediate(checkComplete);
 			};
 
 			// Handle timeout
@@ -295,9 +294,7 @@ export class JobProcessor {
 			}
 
 			this.agenda.on('complete', completeListener);
-
-			// Also check immediately in case jobs finished between our check and listener setup
-			checkComplete();
+			this.drainWaiters.add(checkComplete);
 		});
 	}
 
@@ -569,10 +566,19 @@ export class JobProcessor {
 
 			this.jobQueue.remove(job);
 
-			if (!(await job.isExpired())) {
-				// check if job has expired (and therefore probably got picked up again by another queue in the meantime)
-				// before it even has started to run
+			let canStart = false;
+			let checkError: Error | undefined;
+			try {
+				canStart = !(await job.isExpired());
+			} catch (error) {
+				checkError = error instanceof Error ? error : new Error(String(error));
+			}
 
+			if (!this.isRunning) {
+				return;
+			}
+
+			if (canStart) {
 				log.extend('jobProcessing')(
 					'[%s:%s] there is a job to process (priority = %d)',
 					job.attrs.name,
@@ -656,29 +662,31 @@ export class JobProcessor {
 					}
 				}
 			} else {
-				// The lock expired while the job waited in the local queue, so it is not ours anymore
-				// (the expired-lock recovery re-locks it). Forget it locally as well, otherwise it keeps
-				// counting against lockLimit and the job type is never locked again by this worker.
-				log.extend('jobProcessing')(
-					'[%s:%s] lock expired while waiting in the local queue, dropping it',
-					job.attrs.name,
-					job.attrs._id
-				);
 				const lockedJobIndex = this.lockedJobs.indexOf(job);
 				if (lockedJobIndex !== -1) {
 					this.lockedJobs.splice(lockedJobIndex, 1);
 					this.updateStatus(job.attrs.name, 'locked', -1);
 				}
+				if (checkError) {
+					this.agenda.db.unlockJob(job.attrs).catch(error => {
+						log.extend('jobProcessing')('failed to release lock for %s', job.attrs._id, error);
+					});
+					this.agenda.emit('error', checkError);
+				} else {
+					log.extend('jobProcessing')('[%s:%s] lock expired in queue', job.attrs.name, job.attrs._id);
+				}
 			}
 
 			handledJobs.push(job.attrs._id);
-
-			if (job && this.localQueueProcessing < this.maxConcurrency) {
-				// additionally run again and check if there are more jobs that we can process right now (as long concurrency not reached)
-				setImmediate(() => this.jobProcessing(handledJobs));
-			}
 		} finally {
 			this.localQueueProcessing -= 1;
+		}
+
+		if (
+			this.localQueueProcessing < this.maxConcurrency &&
+			this.runningJobs.length < this.maxConcurrency
+		) {
+			setImmediate(() => this.jobProcessing(handledJobs));
 		}
 	}
 
@@ -713,9 +721,7 @@ export class JobProcessor {
 			try {
 				log.extend('runOrRetry')('[%s:%s] processing job', job.attrs.name, job.attrs._id);
 
-				// check if the job is still alive
 				const checkIfJobIsStillAlive = async () => {
-					// check every "this.agenda.definitions[job.attrs.name].lockLifetime / 2"" (or at mininum every processEvery)
 					const timeout = Math.max(
 						this.processEvery / 2,
 						this.agenda.definitions[job.attrs.name].lockLifetime / 2
@@ -725,17 +731,24 @@ export class JobProcessor {
 						cancelWatchdogDelay = watchdogDelay.cancel;
 						await watchdogDelay.promise;
 						cancelWatchdogDelay = undefined;
-						// when job is not running anymore, just finish
-						if (!jobIsRunning) {
-							log.extend('runOrRetry')(
-								'[%s:%s] checkIfJobIsStillAlive detected job is not running anymore. stopping check.',
-								job.attrs.name,
-								job.attrs._id
-							);
-							return;
+						// The watchdog must not win the race while the final write is pending.
+						if (!jobIsRunning || job.hasRunEnded) {
+							return runPromise;
 						}
 
-						if (await job.isExpired()) {
+						let expired: boolean;
+						try {
+							expired = await job.isExpired();
+						} catch (error) {
+							if (job.hasRunEnded) {
+								return runPromise;
+							}
+							throw error;
+						}
+						if (!jobIsRunning || job.hasRunEnded) {
+							return runPromise;
+						}
+						if (expired) {
 							log.extend('runOrRetry')(
 								'[%s:%s] checkIfJobIsStillAlive detected an expired job, killing it.',
 								job.attrs.name,
@@ -769,7 +782,6 @@ export class JobProcessor {
 						}
 					} while (jobIsRunning);
 				};
-				// CALL THE ACTUAL METHOD TO PROCESS THE JOB!!!
 				runPromise = job.run();
 				await Promise.race([runPromise, checkIfJobIsStillAlive()]);
 
@@ -872,6 +884,9 @@ export class JobProcessor {
 				}
 				this.lockedJobs.splice(lockedJobIndex, 1);
 				this.updateStatus(job.attrs.name, 'locked', -1);
+				for (const checkComplete of this.drainWaiters) {
+					checkComplete();
+				}
 			}
 
 			// Re-process jobs now that one has finished
