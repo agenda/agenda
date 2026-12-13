@@ -486,9 +486,12 @@ export class Job<DATA = unknown | void> {
 	}
 
 	async isExpired(): Promise<boolean> {
-		if (!this.byJobProcessor || this.attrs.fork) {
-			// we have no job definition, therfore we are not the job processor, but a client call
-			// so we get the real state from database
+		if (!this.byJobProcessor || (this.attrs.fork && this.forkedChild)) {
+			// For client-side Job handles, or while a forked child process is actively running
+			// (the child can extend lockedAt in the database via touch() without updating this
+			// instance), fetch the real state from the database. Before the child is forked,
+			// local lockedAt is authoritative and Job.run()'s compare-and-set catches external
+			// lock loss or removal without throwing on a missing job.
 			await this.fetchStatus();
 		}
 

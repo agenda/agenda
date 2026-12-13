@@ -1,6 +1,6 @@
-import { describe, it, expect } from 'vitest';
-import { Agenda, JobLockLostError } from '../src/index.js';
-import type { AgendaBackend, Job } from '../src/index.js';
+import { describe, it, expect, vi } from 'vitest';
+import { Agenda, Job, JobLockLostError } from '../src/index.js';
+import type { AgendaBackend } from '../src/index.js';
 import type {
 	JobRepository,
 	RemoveJobsOptions,
@@ -733,4 +733,132 @@ describe('Job cancellation signal', () => {
 		// still running when the timeout hit: canceled
 		expect(aborted['2']).toBe(true);
 	}, 20000);
+});
+
+describe('JobProcessor pre-start lock expiration handling', () => {
+	it('skips a queued fork-mode job removed before start without unhandled rejection or leaking its lock slot', async () => {
+		const backend = new InMemoryBackend();
+		const repo = backend.repository;
+		const agenda = new Agenda({
+			backend,
+			processEvery: 500,
+			maxConcurrency: 5,
+			defaultConcurrency: 5,
+			lockLimit: 1,
+			defaultLockLimit: 1
+		});
+		const errors: unknown[] = [];
+		agenda.on('error', err => errors.push(err));
+
+		const ran: string[] = [];
+		agenda.define(
+			'work',
+			async job => {
+				ran.push(job.attrs._id!.toString());
+			},
+			{ lockLifetime: 10000, lockLimit: 1 }
+		);
+
+		// Fork job scheduled slightly ahead within processEvery so it gets locked into jobQueue
+		// and waits on a near-future timer before Job.run() starts.
+		repo.seed({
+			_id: '1' as never,
+			name: 'work',
+			type: 'normal',
+			priority: 0,
+			fork: true,
+			nextRunAt: new Date(Date.now() + 250),
+			data: {}
+		});
+
+		await agenda.start();
+		// Wait for job '1' to be locked by the initial scan, then remove it before its timer fires.
+		for (let i = 0; i < 40 && !repo.stored('1')?.lockedAt; i += 1) {
+			await delay(5);
+		}
+		expect(repo.stored('1')?.lockedAt).toBeInstanceOf(Date);
+		await repo.removeJobs({ id: '1' });
+
+		// Seed a follow-up non-fork job; if job '1' leaked its lockLimit=1 slot, job '2' would never run.
+		repo.seed({
+			_id: '2' as never,
+			name: 'work',
+			type: 'normal',
+			priority: 0,
+			nextRunAt: new Date(Date.now() - 1000),
+			data: {}
+		});
+
+		for (let i = 0; i < 60 && ran.length === 0; i += 1) {
+			await delay(25);
+		}
+		const stats = await agenda.getRunningStats();
+		await agenda.stop();
+
+		expect(errors).toEqual([]);
+		expect(ran).toEqual(['2']);
+		expect(stats.lockedJobs).toBe(0);
+	}, 10000);
+
+	it('catches isExpired() rejections in jobProcessing(), releases local lock state, and continues draining', async () => {
+		const backend = new InMemoryBackend();
+		const repo = backend.repository;
+		const agenda = new Agenda({
+			backend,
+			processEvery: 100,
+			maxConcurrency: 5,
+			defaultConcurrency: 5,
+			lockLimit: 1,
+			defaultLockLimit: 1
+		});
+		const errors: Error[] = [];
+		agenda.on('error', err => errors.push(err as Error));
+
+		const ran: string[] = [];
+		agenda.define(
+			'work',
+			async job => {
+				ran.push(job.attrs._id!.toString());
+			},
+			{ lockLifetime: 10000, lockLimit: 1 }
+		);
+
+		const originalIsExpired = Job.prototype.isExpired;
+		const spy = vi.spyOn(Job.prototype, 'isExpired').mockImplementation(async function (this: Job) {
+			if (this.attrs._id?.toString() === '1') {
+				throw new Error('transient db failure');
+			}
+			return originalIsExpired.call(this);
+		});
+
+		try {
+			repo.seed({
+				_id: '1' as never,
+				name: 'work',
+				type: 'normal',
+				priority: 0,
+				nextRunAt: new Date(Date.now() - 2000),
+				data: {}
+			});
+			repo.seed({
+				_id: '2' as never,
+				name: 'work',
+				type: 'normal',
+				priority: 0,
+				nextRunAt: new Date(Date.now() - 1000),
+				data: {}
+			});
+
+			await agenda.start();
+			await delay(350);
+			const stats = await agenda.getRunningStats();
+			await agenda.stop();
+
+			expect(errors.some(e => e.message === 'transient db failure')).toBe(true);
+			expect(ran).toEqual(['2']);
+			expect(stats.lockedJobs).toBe(0);
+		} finally {
+			spy.mockRestore();
+		}
+	}, 10000);
 });

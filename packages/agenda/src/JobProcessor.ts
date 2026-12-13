@@ -569,7 +569,41 @@ export class JobProcessor {
 
 			this.jobQueue.remove(job);
 
-			if (!(await job.isExpired())) {
+			let isExpired: boolean;
+			try {
+				isExpired = await job.isExpired();
+			} catch (error) {
+				// Checking lock expiration failed (for example, a transient backend error or a
+				// job removed from the database before starting). Drop local lock tracking so we
+				// do not leak a lock slot, and report the error via 'error' instead of leaving
+				// an unhandled promise rejection (jobProcessing is invoked fire-and-forget).
+				log.extend('jobProcessing')(
+					'[%s:%s] failed to check lock expiration, dropping job',
+					job.attrs.name,
+					job.attrs._id,
+					error
+				);
+				const lockedJobIndex = this.lockedJobs.indexOf(job);
+				if (lockedJobIndex !== -1) {
+					this.lockedJobs.splice(lockedJobIndex, 1);
+					this.updateStatus(job.attrs.name, 'locked', -1);
+				}
+				if (this.isRunning) {
+					this.agenda.emit('error', error instanceof Error ? error : new Error(String(error)));
+				}
+				handledJobs.push(job.attrs._id);
+				if (this.isRunning && this.localQueueProcessing < this.maxConcurrency) {
+					setImmediate(() => this.jobProcessing(handledJobs));
+				}
+				return;
+			}
+
+			// stop()/drain() may have run while isExpired() awaited the database.
+			if (!this.isRunning) {
+				return;
+			}
+
+			if (!isExpired) {
 				// check if job has expired (and therefore probably got picked up again by another queue in the meantime)
 				// before it even has started to run
 
