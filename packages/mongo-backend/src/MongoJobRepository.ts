@@ -992,7 +992,11 @@ export class MongoJobRepository implements JobRepository {
 
 						if (existingJob) {
 							// Job exists - apply debounce logic
-							const debounceStartedAt = existingJob.debounceStartedAt ?? now;
+							// Trailing: without a nextRunAt the job has already been run, so its start time
+							// belongs to a finished cycle and this save starts a new one. Leading still
+							// needs it after the run, to ignore calls within the window.
+							const cycleEnded = debounce.strategy !== 'leading' && !existingJob.nextRunAt;
+							const debounceStartedAt = (cycleEnded ? null : existingJob.debounceStartedAt) ?? now;
 							const timeSinceStart = now.getTime() - debounceStartedAt.getTime();
 
 							if (debounce.strategy === 'leading') {
