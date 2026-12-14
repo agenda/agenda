@@ -226,8 +226,8 @@ You can also use `MongoJobLogger` independently — for example, to log to Mongo
 import { MongoJobLogger } from '@agendajs/mongo-backend';
 
 const logger = new MongoJobLogger({
-  mongo: db,                        // Required: MongoDB database instance
-  logCollection: 'agenda_logs'      // Optional: collection name (default: 'agenda_logs')
+  db,                               // Required: MongoDB database instance
+  collectionName: 'agenda_logs'     // Optional: collection name (default: 'agenda_logs')
 });
 
 // Use with any backend

@@ -74,9 +74,6 @@ const backend = new PostgresBackend({
   // Channel name for LISTEN/NOTIFY (default: 'agenda_jobs')
   channelName: 'agenda_jobs',
 
-  // Name to identify this Agenda instance (stored as lastModifiedBy)
-  name: 'worker-1',
-
   // Whether to create the table and indexes on connect (default: true)
   ensureSchema: true,
 
@@ -180,7 +177,7 @@ import { Pool } from 'pg';
 
 const logger = new PostgresJobLogger({
   pool: new Pool({ connectionString: 'postgresql://...' }),
-  logTableName: 'agenda_logs'       // Optional: table name (default: 'agenda_logs')
+  tableName: 'agenda_logs'          // Optional: table name (default: 'agenda_logs')
 });
 
 // Use with any backend
