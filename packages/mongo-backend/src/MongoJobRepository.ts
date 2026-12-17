@@ -228,6 +228,7 @@ export class MongoJobRepository implements JobRepository {
 	collection!: Collection<MongoJobDocument>;
 	private mongoClient?: MongoClient;
 	private _db?: Db;
+	private queueSizeIndex?: Promise<void>;
 	private ownsConnection: boolean = false;
 
 	constructor(private connectOptions: MongoJobRepositoryConfig) {
@@ -471,7 +472,32 @@ export class MongoJobRepository implements JobRepository {
 		return results.map(result => result._id);
 	}
 
+	private async ensureQueueSizeIndex(): Promise<void> {
+		// The lock index starts with name. A date-only count needs nextRunAt first.
+		// Reuse a suitable index regardless of its name (e.g. the Agendash index).
+		const indexes = await this.collection.indexes();
+		const hasIndex = indexes.some(({ key, hidden, partialFilterExpression }) => {
+			const keys = Object.entries(key);
+			// Special index types (e.g. 2dsphere) are not suitable for a date-only count.
+			return !hidden && !partialFilterExpression && keys[0]?.[0] === 'nextRunAt' &&
+				keys.every(([field, direction]) =>
+					(direction === 1 || direction === -1) && field !== '$**' && !field.endsWith('.$**')
+				);
+		});
+		if (!hasIndex) {
+			await this.collection.createIndex({ nextRunAt: 1 }, { name: 'getQueueSizeIndex' });
+		}
+	}
+
 	async getQueueSize(): Promise<number> {
+		// Only build the index for users of running stats, once per connection.
+		if (this.connectOptions.ensureIndex ?? true) {
+			this.queueSizeIndex ??= this.ensureQueueSizeIndex().catch(error => {
+				// Index management is optional; keep stats available and retry on reconnect.
+				log('queue size index creation failed', error);
+			});
+			await this.queueSizeIndex;
+		}
 		return this.collection.countDocuments({ nextRunAt: { $lt: new Date() } });
 	}
 
@@ -740,6 +766,7 @@ export class MongoJobRepository implements JobRepository {
 		const collection = this.connectOptions.db?.collection || 'agendaJobs';
 
 		this.collection = db.collection(collection);
+		this.queueSizeIndex = undefined;
 		if (log.enabled) {
 			log(
 				`connected with collection: ${collection}, collection size: ${

@@ -177,6 +177,11 @@ db.agendaJobs.createIndex({
 }, { name: "findAndLockNextJobIndex" })
 ```
 
+The first `getQueueSize()` also ensures `getQueueSizeIndex` (`{ nextRunAt: 1 }`) unless
+a visible, non-partial index with ordinary ascending or descending keys already
+starts with `nextRunAt`.
+This is skipped with `ensureIndex: false`.
+
 Key order matters for the lock query (`getNextJobToRun`): equality (`name`) first, then the sort fields (`nextRunAt`, `priority`), then the range filters (`lockedAt`, `disabled`). With a custom `sort` option on `MongoBackend`, its keys are inserted after `name` in the order given. Changing the key order or the index name makes existing deployments build a second index on connect.
 
 ## Debug Logging
