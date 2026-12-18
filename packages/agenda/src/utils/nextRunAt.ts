@@ -129,7 +129,57 @@ export function computeFromRepeatAt(attrs: JobParameters<unknown>): Date | null 
 	}
 
 	let nextRunAt: Date;
-	if (nextDate === lastRun.valueOf()) {
+	if (attrs.repeatTimezone) {
+		// date.js only parses in the server's local timezone, so extract the
+		// wall-clock time (and any explicit day offset, e.g. "tomorrow at ...")
+		// it resolves to, then place that wall-clock time in repeatTimezone.
+		// Parsing against local midnight keeps date.js from rolling a plain
+		// time-of-day to tomorrow just because it already passed locally.
+		const localMidnight = new Date(offset);
+		localMidnight.setHours(0, 0, 0, 0);
+		const parsed = date(repeatAt, localMidnight);
+		const dayOffset = Math.round(
+			(Date.UTC(parsed.getFullYear(), parsed.getMonth(), parsed.getDate()) -
+				Date.UTC(
+					localMidnight.getFullYear(),
+					localMidnight.getMonth(),
+					localMidnight.getDate()
+				)) /
+				86400000
+		);
+
+		const nowInZone = DateTime.fromMillis(offset, { zone: attrs.repeatTimezone });
+		if (!nowInZone.isValid) {
+			log(
+				'[%s:%s] failed to calculate repeatAt due to invalid timezone [%s]',
+				attrs.name,
+				attrs._id,
+				attrs.repeatTimezone
+			);
+			throw new Error(
+				`failed to calculate repeatAt time due to invalid timezone (${attrs.repeatTimezone})`
+			);
+		}
+
+		let candidate = nowInZone
+			.startOf('day')
+			.plus({ days: dayOffset })
+			.set({
+				hour: parsed.getHours(),
+				minute: parsed.getMinutes(),
+				second: parsed.getSeconds(),
+				millisecond: parsed.getMilliseconds()
+			});
+		// Mirror date.js: a time-of-day that already passed today (in the
+		// configured timezone) rolls to tomorrow.
+		if (dayOffset === 0 && candidate.toMillis() < offset) {
+			candidate = candidate.plus({ days: 1 });
+		}
+		if (candidate.toMillis() === lastRun.valueOf()) {
+			candidate = candidate.plus({ days: 1 });
+		}
+		nextRunAt = candidate.toJSDate();
+	} else if (nextDate === lastRun.valueOf()) {
 		nextRunAt = date('tomorrow at ' + repeatAt);
 	} else {
 		nextRunAt = date(repeatAt);
