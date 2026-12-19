@@ -161,4 +161,15 @@ describe('computeFromRepeatAt - repeatTimezone', () => {
 		expect(result?.toISOString()).toBe('2026-01-02T06:30:00.000Z');
 	});
 
+	it('resolves a weekday in repeatTimezone, not the server calendar', () => {
+		vi.useFakeTimers();
+		// 2025-12-31T20:00:00Z is already Thursday Jan 1 in Tokyo, so the
+		// next Monday there is Jan 5, i.e. 06:30 UTC that day.
+		vi.setSystemTime(new Date('2025-12-31T20:00:00.000Z'));
+
+		const result = computeFromRepeatAt(
+			baseAttrs({ repeatAt: 'monday at 3:30pm', repeatTimezone: 'Asia/Tokyo' })
+		);
+		expect(result?.toISOString()).toBe('2026-01-05T06:30:00.000Z');
+	});
 });

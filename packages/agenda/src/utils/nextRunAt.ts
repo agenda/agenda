@@ -130,24 +130,6 @@ export function computeFromRepeatAt(attrs: JobParameters<unknown>): Date | null 
 
 	let nextRunAt: Date;
 	if (attrs.repeatTimezone) {
-		// date.js only parses in the server's local timezone, so extract the
-		// wall-clock time (and any explicit day offset, e.g. "tomorrow at ...")
-		// it resolves to, then place that wall-clock time in repeatTimezone.
-		// Parsing against local midnight keeps date.js from rolling a plain
-		// time-of-day to tomorrow just because it already passed locally.
-		const localMidnight = new Date(offset);
-		localMidnight.setHours(0, 0, 0, 0);
-		const parsed = date(repeatAt, localMidnight);
-		const dayOffset = Math.round(
-			(Date.UTC(parsed.getFullYear(), parsed.getMonth(), parsed.getDate()) -
-				Date.UTC(
-					localMidnight.getFullYear(),
-					localMidnight.getMonth(),
-					localMidnight.getDate()
-				)) /
-				86400000
-		);
-
 		const nowInZone = DateTime.fromMillis(offset, { zone: attrs.repeatTimezone });
 		if (!nowInZone.isValid) {
 			log(
@@ -161,20 +143,36 @@ export function computeFromRepeatAt(attrs: JobParameters<unknown>): Date | null 
 			);
 		}
 
-		let candidate = nowInZone
-			.startOf('day')
-			.plus({ days: dayOffset })
-			.set({
+		// date.js only parses in the server's local timezone, so parse
+		// against a local date carrying repeatTimezone's calendar fields:
+		// the calendar date and wall-clock time it resolves to (including
+		// explicit days such as "tomorrow at ..." or "monday at ...", and
+		// rolling a plain time-of-day that already passed to tomorrow)
+		// are then the ones meant in repeatTimezone, even when its
+		// calendar date differs from the server's.
+		const zoneNow = new Date(
+			nowInZone.year,
+			nowInZone.month - 1,
+			nowInZone.day,
+			nowInZone.hour,
+			nowInZone.minute,
+			nowInZone.second,
+			nowInZone.millisecond
+		);
+		const parsed = date(repeatAt, zoneNow);
+
+		let candidate = DateTime.fromObject(
+			{
+				year: parsed.getFullYear(),
+				month: parsed.getMonth() + 1,
+				day: parsed.getDate(),
 				hour: parsed.getHours(),
 				minute: parsed.getMinutes(),
 				second: parsed.getSeconds(),
 				millisecond: parsed.getMilliseconds()
-			});
-		// Mirror date.js: a time-of-day that already passed today (in the
-		// configured timezone) rolls to tomorrow.
-		if (dayOffset === 0 && candidate.toMillis() < offset) {
-			candidate = candidate.plus({ days: 1 });
-		}
+			},
+			{ zone: attrs.repeatTimezone }
+		);
 		if (candidate.toMillis() === lastRun.valueOf()) {
 			candidate = candidate.plus({ days: 1 });
 		}
