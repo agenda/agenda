@@ -115,4 +115,50 @@ describe('computeFromRepeatAt - repeatTimezone', () => {
 		expect(result!.getHours()).toBe(15);
 		expect(result!.getMinutes()).toBe(30);
 	});
+	it('rolls across a DST transition in repeatTimezone', () => {
+		vi.useFakeTimers();
+		// 2026-03-07T20:00:00Z is 15:00 EST in America/New_York; clocks
+		// spring forward overnight, so 09:00 tomorrow is EDT (UTC-4).
+		vi.setSystemTime(new Date('2026-03-07T20:00:00.000Z'));
+
+		const result = computeFromRepeatAt(
+			baseAttrs({ repeatAt: '9:00am', repeatTimezone: 'America/New_York' })
+		);
+		expect(result?.toISOString()).toBe('2026-03-08T13:00:00.000Z');
+	});
+
+	it('resolves a nonexistent spring-forward time in repeatTimezone', () => {
+		vi.useFakeTimers();
+		// 2026-03-08T05:30:00Z is 00:30 EST; 02:30 does not exist that
+		// day in America/New_York, so it resolves to 03:30 EDT.
+		vi.setSystemTime(new Date('2026-03-08T05:30:00.000Z'));
+
+		const result = computeFromRepeatAt(
+			baseAttrs({ repeatAt: '2:30am', repeatTimezone: 'America/New_York' })
+		);
+		expect(result?.toISOString()).toBe('2026-03-08T07:30:00.000Z');
+	});
+
+	it('uses the calendar date in repeatTimezone ahead of UTC', () => {
+		vi.useFakeTimers();
+		// 2026-01-01T00:00:00Z is already 13:00 on Jan 1 in Auckland
+		// (UTC+13), so 09:00 there is tomorrow, i.e. 20:00 UTC today.
+		vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+
+		const result = computeFromRepeatAt(
+			baseAttrs({ repeatAt: '9:00am', repeatTimezone: 'Pacific/Auckland' })
+		);
+		expect(result?.toISOString()).toBe('2026-01-01T20:00:00.000Z');
+	});
+
+	it('honors an explicit tomorrow in repeatTimezone', () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+
+		const result = computeFromRepeatAt(
+			baseAttrs({ repeatAt: 'tomorrow at 3:30pm', repeatTimezone: 'Asia/Tokyo' })
+		);
+		expect(result?.toISOString()).toBe('2026-01-02T06:30:00.000Z');
+	});
+
 });
