@@ -965,6 +965,31 @@ describe('computeJobState', () => {
 		const job = makeJob();
 		expect(computeJobState(job, now)).toBe('completed');
 	});
+
+	it('should return "paused" for a disabled job scheduled in the future', () => {
+		const job = makeJob({
+			disabled: true,
+			nextRunAt: new Date('2026-02-08T13:00:00Z')
+		});
+		expect(computeJobState(job, now)).toBe('paused');
+	});
+
+	it('should return "paused" for a disabled repeating job', () => {
+		const job = makeJob({
+			disabled: true,
+			repeatInterval: '5 minutes',
+			nextRunAt: new Date('2026-02-08T12:05:00Z')
+		});
+		expect(computeJobState(job, now)).toBe('paused');
+	});
+
+	it('should return "paused" for a disabled job even when locked', () => {
+		const job = makeJob({
+			disabled: true,
+			lockedAt: new Date('2026-02-08T11:59:00Z')
+		});
+		expect(computeJobState(job, now)).toBe('paused');
+	});
 });
 
 describe('start() concurrency', () => {
