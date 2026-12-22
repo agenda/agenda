@@ -433,6 +433,25 @@ describe('Job Unit Tests', () => {
 			job.priority('highest');
 			expect(job.attrs.priority).toBe(20);
 		});
+
+		it.each([Number.NaN, Number.POSITIVE_INFINITY])(
+			'falls back to normal priority for non-finite value %s',
+			value => {
+				const job = new Job(agenda, { name: 'demo', type: 'normal' });
+				job.priority(value);
+				expect(job.attrs.priority).toBe(0);
+			}
+		);
+
+		it.each(['toString', 'constructor', '__proto__'])(
+			'falls back to normal priority for inherited key %s',
+			value => {
+				const job = new Job(agenda, { name: 'demo', type: 'normal' });
+				// @ts-expect-error runtime callers can pass untyped values
+				job.priority(value);
+				expect(job.attrs.priority).toBe(0);
+			}
+		);
 	});
 
 	describe('computeNextRunAt', () => {
