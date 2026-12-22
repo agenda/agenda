@@ -93,6 +93,18 @@ describe('Agenda Unit Tests', () => {
 			expect(newAgenda.attrs.processEvery).toBe(1000);
 		});
 
+		it.each([0, -1000, Number.NaN, Number.POSITIVE_INFINITY])(
+			'falls back to the default processEvery for %s',
+			value => {
+				const fromConfig = new Agenda({ backend, processEvery: value });
+				expect(fromConfig.attrs.processEvery).toBe(5000);
+
+				const fromMethod = new Agenda({ backend });
+				fromMethod.processEvery(value);
+				expect(fromMethod.attrs.processEvery).toBe(5000);
+			}
+		);
+
 		it('should set name', () => {
 			agenda.name('test-name');
 			expect(agenda.attrs.name).toBe('test-name');
