@@ -12,12 +12,12 @@ const priorityMap = {
  * Internal method to turn priority into a number
  */
 export function parsePriority(priority?: JobPriority): number {
-	if (typeof priority === 'number') {
+	if (typeof priority === 'number' && Number.isFinite(priority)) {
 		return priority;
 	}
 
-	if (typeof priority === 'string' && priorityMap[priority]) {
-		return priorityMap[priority];
+	if (typeof priority === 'string' && Object.hasOwn(priorityMap, priority)) {
+		return priorityMap[priority as keyof typeof priorityMap];
 	}
 
 	return priorityMap.normal;
