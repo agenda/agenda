@@ -29,6 +29,13 @@ import {
 const log = debug('agenda:postgres:repository');
 
 /**
+ * Escape LIKE/ILIKE wildcards (and the escape character itself) to treat a string as literal text
+ */
+function escapeLikePattern(str: string): string {
+	return str.replace(/[\\%_]/g, '\\$&');
+}
+
+/**
  * Key for the advisory lock that serializes saves of jobs with the same name and unique values.
  * Values are compared the way the unique query compares them (data paths as text).
  */
@@ -312,7 +319,7 @@ export class PostgresJobRepository implements JobRepository {
 
 		if (search) {
 			conditions.push(`name ILIKE $${paramIndex++}`);
-			params.push(`%${search}%`);
+			params.push(`%${escapeLikePattern(search)}%`);
 		}
 
 		if (data !== undefined) {
