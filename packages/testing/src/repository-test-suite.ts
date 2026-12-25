@@ -268,6 +268,26 @@ export function repositoryTestSuite(config: RepositoryTestConfig): void {
 				expect(narrowed.jobs[0].name).toBe('job-b');
 			});
 
+			it('should treat wildcard and escape characters in search as literal text', async () => {
+				for (const name of ['sync_users', 'sync-users', '100%-done', 'back\\slash']) {
+					await repo.saveJob({
+						name,
+						priority: 0,
+						nextRunAt: new Date(Date.now() + 60000),
+						type: 'normal',
+						data: {}
+					}, undefined);
+				}
+
+				const search = async (text: string) =>
+					(await repo.queryJobs({ search: text })).jobs.map(job => job.name);
+
+				expect(await search('_')).toEqual(['sync_users']);
+				expect(await search('%')).toEqual(['100%-done']);
+				expect(await search('\\')).toEqual(['back\\slash']);
+				expect(await search('.*')).toEqual([]);
+			});
+
 			it('should support pagination with skip and limit', async () => {
 				const result = await repo.queryJobs({ skip: 1, limit: 1 });
 				expect(result.jobs.length).toBe(1);
