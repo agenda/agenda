@@ -188,38 +188,98 @@ export class Agenda extends EventEmitter {
 	// Job events (generic)
 	// Local events: `remote` is undefined, first param is JobWithId
 	// Remote events: `remote` is true, first param is JobStateNotification
-	on(event: 'fail', listener: (error: Error, job: JobWithId, remote?: false) => void): this;
-	on(event: 'fail', listener: (error: string, job: JobStateNotification, remote: true) => void): this;
-	on(event: 'success', listener: (job: JobWithId, remote?: false) => void): this;
+	on<DATA = unknown | void>(
+		event: 'fail',
+		listener: (error: Error, job: JobWithId<DATA>, remote?: false) => void
+	): this;
+	on(
+		event: 'fail',
+		listener: (error: string, job: JobStateNotification, remote: true) => void
+	): this;
+	on<DATA = unknown | void>(
+		event: 'success',
+		listener: (job: JobWithId<DATA>, remote?: false) => void
+	): this;
 	on(event: 'success', listener: (job: JobStateNotification, remote: true) => void): this;
-	on(event: 'start', listener: (job: JobWithId, remote?: false) => void): this;
+	on<DATA = unknown | void>(
+		event: 'start',
+		listener: (job: JobWithId<DATA>, remote?: false) => void
+	): this;
 	on(event: 'start', listener: (job: JobStateNotification, remote: true) => void): this;
-	on(event: 'complete', listener: (job: JobWithId, remote?: false) => void): this;
+	on<DATA = unknown | void>(
+		event: 'complete',
+		listener: (job: JobWithId<DATA>, remote?: false) => void
+	): this;
 	on(event: 'complete', listener: (job: JobStateNotification, remote: true) => void): this;
-	on(event: 'progress', listener: (job: JobWithId, remote?: false) => void): this;
+	on<DATA = unknown | void>(
+		event: 'progress',
+		listener: (job: JobWithId<DATA>, remote?: false) => void
+	): this;
 	on(event: 'progress', listener: (job: JobStateNotification, remote: true) => void): this;
 
 	// Retry events (generic)
-	on(event: 'retry', listener: (job: JobWithId, details: RetryDetails, remote?: false) => void): this;
-	on(event: 'retry', listener: (job: JobStateNotification, details: RetryDetails, remote: true) => void): this;
-	on(event: 'retry exhausted', listener: (error: Error, job: JobWithId) => void): this;
+	on<DATA = unknown | void>(
+		event: 'retry',
+		listener: (job: JobWithId<DATA>, details: RetryDetails, remote?: false) => void
+	): this;
+	on(
+		event: 'retry',
+		listener: (job: JobStateNotification, details: RetryDetails, remote: true) => void
+	): this;
+	on<DATA = unknown | void>(
+		event: 'retry exhausted',
+		listener: (error: Error, job: JobWithId<DATA>) => void
+	): this;
 
 	// Job-specific events (e.g., 'fail:myJobName')
 	// Local events: `remote` is undefined, first param is JobWithId
 	// Remote events: `remote` is true, first param is JobStateNotification
-	on(event: `fail:${string}`, listener: (error: Error, job: JobWithId, remote?: false) => void): this;
-	on(event: `fail:${string}`, listener: (error: string, job: JobStateNotification, remote: true) => void): this;
-	on(event: `success:${string}`, listener: (job: JobWithId, remote?: false) => void): this;
+	on<DATA = unknown | void>(
+		event: `fail:${string}`,
+		listener: (error: Error, job: JobWithId<DATA>, remote?: false) => void
+	): this;
+	on(
+		event: `fail:${string}`,
+		listener: (error: string, job: JobStateNotification, remote: true) => void
+	): this;
+	on<DATA = unknown | void>(
+		event: `success:${string}`,
+		listener: (job: JobWithId<DATA>, remote?: false) => void
+	): this;
 	on(event: `success:${string}`, listener: (job: JobStateNotification, remote: true) => void): this;
-	on(event: `start:${string}`, listener: (job: JobWithId, remote?: false) => void): this;
+	on<DATA = unknown | void>(
+		event: `start:${string}`,
+		listener: (job: JobWithId<DATA>, remote?: false) => void
+	): this;
 	on(event: `start:${string}`, listener: (job: JobStateNotification, remote: true) => void): this;
-	on(event: `complete:${string}`, listener: (job: JobWithId, remote?: false) => void): this;
-	on(event: `complete:${string}`, listener: (job: JobStateNotification, remote: true) => void): this;
-	on(event: `progress:${string}`, listener: (job: JobWithId, remote?: false) => void): this;
-	on(event: `progress:${string}`, listener: (job: JobStateNotification, remote: true) => void): this;
-	on(event: `retry:${string}`, listener: (job: JobWithId, details: RetryDetails, remote?: false) => void): this;
-	on(event: `retry:${string}`, listener: (job: JobStateNotification, details: RetryDetails, remote: true) => void): this;
-	on(event: `retry exhausted:${string}`, listener: (error: Error, job: JobWithId) => void): this;
+	on<DATA = unknown | void>(
+		event: `complete:${string}`,
+		listener: (job: JobWithId<DATA>, remote?: false) => void
+	): this;
+	on(
+		event: `complete:${string}`,
+		listener: (job: JobStateNotification, remote: true) => void
+	): this;
+	on<DATA = unknown | void>(
+		event: `progress:${string}`,
+		listener: (job: JobWithId<DATA>, remote?: false) => void
+	): this;
+	on(
+		event: `progress:${string}`,
+		listener: (job: JobStateNotification, remote: true) => void
+	): this;
+	on<DATA = unknown | void>(
+		event: `retry:${string}`,
+		listener: (job: JobWithId<DATA>, details: RetryDetails, remote?: false) => void
+	): this;
+	on(
+		event: `retry:${string}`,
+		listener: (job: JobStateNotification, details: RetryDetails, remote: true) => void
+	): this;
+	on<DATA = unknown | void>(
+		event: `retry exhausted:${string}`,
+		listener: (error: Error, job: JobWithId<DATA>) => void
+	): this;
 
 	// Implementation (eslint-disable needed because overloads provide the public type safety)
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any

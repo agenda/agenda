@@ -118,8 +118,8 @@ app.use('/dash', basicAuth({
   challenge: true
 }));
 
-// Then mount agendash
-app.use('/dash', expressMiddleware(agenda));
+// Then mount Agendash
+app.use('/dash', createExpressMiddleware(agenda));
 ```
 
 For production environments, consider using:
