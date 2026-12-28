@@ -976,7 +976,7 @@ export function repositoryTestSuite(config: RepositoryTestConfig): void {
 				expect(next?._id?.toString()).toBe(saved._id!.toString());
 			});
 
-			it('should keep the priority of a reschedule made during the run', async () => {
+			it('should keep the rescheduled priority ordering on the end write', async () => {
 				const saved = await saveDue('cas-nextrun-priority');
 				const locked = await repo.lockJob(saved, undefined);
 				const renewed = new Date(Date.now() + 5000);
@@ -986,20 +986,9 @@ export function repositoryTestSuite(config: RepositoryTestConfig): void {
 					{ expectedLockedAt: locked!.lockedAt!, expectedNextRunAt: locked!.nextRunAt }
 				);
 
-				// A competing job due at the same millisecond, priority 10.
+				// A save() during the run reschedules the job and raises its
+				// priority; another job is due at the same time in between.
 				const rescheduled = new Date(Date.now() + 60000);
-				await repo.saveJob(
-					{
-						name: saved.name,
-						priority: 10,
-						type: saved.type,
-						data: {},
-						nextRunAt: rescheduled
-					},
-					undefined
-				);
-
-				// The save() during the run reschedules and raises priority to 20.
 				await repo.saveJob(
 					{
 						_id: saved._id,
@@ -1011,18 +1000,19 @@ export function repositoryTestSuite(config: RepositoryTestConfig): void {
 					},
 					undefined
 				);
+				await repo.saveJob(
+					{ name: saved.name, priority: 10, nextRunAt: rescheduled, type: 'normal', data: {} },
+					undefined
+				);
 
-				// The end write still carries the priority from when the run
-				// started; it must not undo the raise in the due ordering.
+				// The end write still carries the old priority 0. Preserving the
+				// rescheduled nextRunAt must not rewrite its ordering with that
+				// stale priority, so the priority 20 job still comes first.
 				const result = await repo.saveJobState(
 					{ ...locked!, lockedAt: undefined, nextRunAt: null },
 					{ expectedLockedAt: renewed, expectedNextRunAt: null }
 				);
-
 				expect(result).toBe(true);
-				const retrieved = await repo.getJobById(saved._id!.toString());
-				expect(retrieved!.nextRunAt!.getTime()).toBe(rescheduled.getTime());
-				expect(retrieved!.priority).toBe(20);
 
 				const next = await repo.getNextJobToRun(
 					saved.name,

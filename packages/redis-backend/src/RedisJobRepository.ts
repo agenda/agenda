@@ -913,14 +913,13 @@ export class RedisJobRepository implements JobRepository {
 		end
 		redis.call('HSET', KEYS[1], unpack(fields))
 		-- Update the sorted set score in the same script, but only when this
-		-- write sets nextRunAt: a separate ZADD after this script returns can
+		-- write sets nextRunAt. A separate ZADD after this script returns can
 		-- overwrite a reschedule another connection made in between, and
 		-- recomputing the score for a preserved nextRunAt would rewrite it
-		-- with this job's stale priority, undoing a priority raise that came
-		-- with the reschedule. The score arrives ready-made in ARGV[4], so
-		-- the script never has to parse the stored ISO date.
+		-- with this writer's stale priority, so a preserved schedule keeps
+		-- the score its own save() wrote.
 		if not preserveNextRunAt then
-			redis.call('ZADD', KEYS[2], ARGV[4], ARGV[3])
+			redis.call('ZADD', KEYS[2], tonumber(ARGV[4]), ARGV[3])
 		end
 		return {1, effectiveNextRunAt}
 	`;
@@ -953,7 +952,7 @@ export class RedisJobRepository implements JobRepository {
 		};
 
 		// One script for every write, conditional or not, so the hash fields and
-		// the by_next_run_at score cannot drift apart.
+		// the by_next_run_at score always change atomically together.
 		const [written] = (await this.redis.eval(
 			RedisJobRepository.SAVE_JOB_STATE_SCRIPT,
 			2,
@@ -966,7 +965,7 @@ export class RedisJobRepository implements JobRepository {
 				? options.expectedNextRunAt?.toISOString() || 'null'
 				: '',
 			jobId,
-			String(this.getJobScore(job.nextRunAt ?? null, job.priority ?? 0)),
+			String(this.getJobScore(job.nextRunAt ?? null, job.priority)),
 			...Object.entries(updates).flat()
 		)) as [number, string];
 		if (written !== 1) {
