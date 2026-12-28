@@ -950,21 +950,23 @@ export class Job<DATA = unknown | void> {
 			if (succeeded && !this.attrs.nextRunAt) {
 				const definition = this.agenda.definitions[this.attrs.name];
 				const shouldRemove = definition?.removeOnComplete ?? this.agenda.attrs.removeOnComplete;
-				if (shouldRemove && this.attrs._id) {
-					// A save() during the run may have scheduled another run, which the end
-					// write preserved in the database without updating this.attrs. Do not
-					// remove a job that is due to run again.
-					const stored = await this.agenda.db
-						.getJobById(this.attrs._id.toString())
-						.catch(() => null);
-					if (stored?.nextRunAt) {
-						this.attrs.nextRunAt = stored.nextRunAt;
-					}
-				}
-				if (shouldRemove && !this.attrs.nextRunAt) {
+				if (shouldRemove) {
 					try {
-						await this.remove();
-						log('[%s:%s] auto-removed completed one-time job', this.attrs.name, this.attrs._id);
+						if (this.attrs._id) {
+							// A save() during the run may have scheduled another run, which the
+							// end write preserved in the database without updating this.attrs.
+							// Do not remove a job that is due to run again. If this read fails,
+							// skip cleanup entirely rather than fall back to the stale
+							// in-memory nextRunAt and delete the rescheduled job.
+							const stored = await this.agenda.db.getJobById(this.attrs._id.toString());
+							if (stored?.nextRunAt) {
+								this.attrs.nextRunAt = stored.nextRunAt;
+							}
+						}
+						if (!this.attrs.nextRunAt) {
+							await this.remove();
+							log('[%s:%s] auto-removed completed one-time job', this.attrs.name, this.attrs._id);
+						}
 					} catch (err) {
 						log('[%s:%s] failed to auto-remove job', this.attrs.name, this.attrs._id, err);
 					}
