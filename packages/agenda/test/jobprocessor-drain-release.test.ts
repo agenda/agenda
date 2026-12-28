@@ -301,4 +301,25 @@ describe('drain() releases locks of jobs that never started', () => {
 		expect(started).toBe(1);
 		expect(repo.lockedCount('busy')).toBe(0);
 	}, 20000);
+
+	it.each([Infinity, 2 ** 31])('waits for the running job when the timeout is %s', async timeout => {
+		const agenda = new Agenda({ backend: new InMemoryBackend(), processEvery: 50 });
+		agenda.on('error', () => {});
+		let started = false;
+		agenda.define('busy', async () => {
+			started = true;
+			await delay(300);
+		});
+
+		await agenda.start();
+		await agenda.now('busy');
+		await waitFor(() => started);
+
+		expect(await agenda.drain(timeout)).toEqual({
+			completed: 1,
+			running: 0,
+			timedOut: false,
+			aborted: false
+		});
+	}, 20000);
 });

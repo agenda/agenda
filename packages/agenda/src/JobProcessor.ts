@@ -29,7 +29,8 @@ const log = debug('agenda:jobProcessor');
 
 const agendaVersion = packageJson.version;
 
-const MAX_SAFE_32BIT_INTEGER = 2 ** 31; // Math.pow(2,31);
+// The longest delay setTimeout supports. It fires a longer one (such as Infinity) after 1 ms.
+const MAX_SAFE_32BIT_INTEGER = 2 ** 31 - 1;
 
 /**
  * @class
@@ -280,7 +281,7 @@ export class JobProcessor {
 					const running = this.runningJobs.length;
 					log.extend('drain')('timeout reached, %d jobs still running', running);
 					finish({ completed, running, timedOut: true, aborted: false });
-				}, opts.timeout);
+				}, Math.min(opts.timeout, MAX_SAFE_32BIT_INTEGER));
 			}
 
 			// Handle abort signal
