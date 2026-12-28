@@ -177,6 +177,10 @@ connection.
   the job is rescheduled after the computed delay. When the strategy returns `null`,
   Agenda emits `retry exhausted`; the job then stays failed (one-time) or continues its
   normal schedule (recurring).
+- If the computed retry time is after the job’s `endDate`, Agenda does not schedule the
+  retry or emit a retry event. A retry exactly at `endDate` is allowed. Any regular
+  recurring run already scheduled within the date range is preserved. This limits the
+  scheduled retry time, not when a worker actually starts a previously queued job.
 - A successful run resets `failCount` to 0.
 - There is no separate dead-letter queue. Failed one-time jobs remain in the database with
   `failedAt` set and no next run time; query them with `agenda.queryJobs({ state: 'failed' })`
