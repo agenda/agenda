@@ -880,7 +880,7 @@ export class RedisJobRepository implements JobRepository {
 	 * ARGV[1] = expected lockedAt (epoch ms), or '' for no lock check
 	 * ARGV[2] = expected nextRunAt (ISO string or 'null'), or '' to always overwrite it
 	 * ARGV[3] = job id (sorted set member)
-	 * ARGV[4] = priority tiebreak added to the nextRunAt epoch ms score
+	 * ARGV[4] = by_next_run_at score for the nextRunAt being written
 	 * ARGV[5..] = hash field/value pairs to write
 	 * Returns {1, effectiveNextRunAt} if written, {0, ''} if the job does not exist or
 	 * its lockedAt differs from ARGV[1].
@@ -912,30 +912,16 @@ export class RedisJobRepository implements JobRepository {
 			end
 		end
 		redis.call('HSET', KEYS[1], unpack(fields))
-		-- Update the sorted set score in the same script: a separate ZADD after
-		-- this script returns can overwrite a reschedule another connection made
-		-- in between, leaving the hash and the score disagreeing.
-		local score = 9007199254740991
-		if effectiveNextRunAt ~= 'null' then
-			local year, month, day, hour, minute, second, millisecond = string.match(
-				effectiveNextRunAt,
-				'^(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+)%.(%d+)Z$'
-			)
-			if year then
-				year, month, day = tonumber(year), tonumber(month), tonumber(day)
-				local y = month <= 2 and year - 1 or year
-				local era = math.floor(y / 400)
-				local yoe = y - era * 400
-				local mp = month > 2 and month - 3 or month + 9
-				local doy = math.floor((153 * mp + 2) / 5) + day - 1
-				local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
-				local days = era * 146097 + doe - 719468
-				local epochMs = (((days * 24 + tonumber(hour)) * 60 + tonumber(minute)) * 60
-					+ tonumber(second)) * 1000 + tonumber(millisecond)
-				score = epochMs + tonumber(ARGV[4])
-			end
+		-- Update the sorted set score in the same script, but only when this
+		-- write sets nextRunAt: a separate ZADD after this script returns can
+		-- overwrite a reschedule another connection made in between, and
+		-- recomputing the score for a preserved nextRunAt would rewrite it
+		-- with this job's stale priority, undoing a priority raise that came
+		-- with the reschedule. The score arrives ready-made in ARGV[4], so
+		-- the script never has to parse the stored ISO date.
+		if not preserveNextRunAt then
+			redis.call('ZADD', KEYS[2], ARGV[4], ARGV[3])
 		end
-		redis.call('ZADD', KEYS[2], score, ARGV[3])
 		return {1, effectiveNextRunAt}
 	`;
 
@@ -967,9 +953,7 @@ export class RedisJobRepository implements JobRepository {
 		};
 
 		// One script for every write, conditional or not, so the hash fields and
-		// the by_next_run_at score always change atomically together.
-		const clampedPriority = Math.min(Math.max(job.priority, -1000), 1000);
-		const priorityPart = (1000 - clampedPriority) / 2001;
+		// the by_next_run_at score cannot drift apart.
 		const [written] = (await this.redis.eval(
 			RedisJobRepository.SAVE_JOB_STATE_SCRIPT,
 			2,
@@ -982,7 +966,7 @@ export class RedisJobRepository implements JobRepository {
 				? options.expectedNextRunAt?.toISOString() || 'null'
 				: '',
 			jobId,
-			String(priorityPart),
+			String(this.getJobScore(job.nextRunAt ?? null, job.priority ?? 0)),
 			...Object.entries(updates).flat()
 		)) as [number, string];
 		if (written !== 1) {
