@@ -638,10 +638,18 @@ export class PostgresJobRepository implements JobRepository {
 			throw new Error('Cannot save job state without job ID');
 		}
 
+		const guardNextRunAt = options?.expectedNextRunAt !== undefined;
+		const expectedNextRunAtParam = options?.expectedLockedAt ? 13 : 12;
 		const result = await this.pool.query(
 			`UPDATE "${this.tableName}"
 			 SET locked_at = $2,
-				 next_run_at = $3,
+				 next_run_at = ${
+					guardNextRunAt
+						? // Keep a next_run_at a save() set during the run: only overwrite it
+							// while it still equals the value the run started with.
+							`CASE WHEN date_trunc('milliseconds', next_run_at) IS DISTINCT FROM $${expectedNextRunAtParam}::timestamptz THEN next_run_at ELSE $3 END`
+						: '$3'
+				},
 				 last_run_at = $4,
 				 progress = $5,
 				 fail_reason = $6,
@@ -669,7 +677,8 @@ export class PostgresJobRepository implements JobRepository {
 				job.lastFinishedAt || null,
 				job.name,
 				options?.lastModifiedBy || null,
-				...(options?.expectedLockedAt ? [options.expectedLockedAt] : [])
+				...(options?.expectedLockedAt ? [options.expectedLockedAt] : []),
+				...(guardNextRunAt ? [options.expectedNextRunAt || null] : [])
 			]
 		);
 

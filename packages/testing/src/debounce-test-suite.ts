@@ -447,6 +447,48 @@ export function debounceTestSuite(config: DebounceTestConfig): void {
 				const result = await agenda.queryJobs({ name: 'debounceExec' });
 				expect(result.jobs.length).toBe(1);
 			});
+			it('should run a debounced save made while the job is running', async () => {
+				const versions: number[] = [];
+				let releaseFirstRun!: () => void;
+				const firstRunGate = new Promise<void>(resolve => {
+					releaseFirstRun = resolve;
+				});
+				let markStarted!: () => void;
+				const firstRunStarted = new Promise<void>(resolve => {
+					markStarted = resolve;
+				});
+
+				agenda.define('debounceDuringRun', async job => {
+					versions.push(job.attrs.data.version);
+					if (job.attrs.data.version === 1) {
+						markStarted();
+						await firstRunGate;
+					}
+				});
+
+				await agenda
+					.create('debounceDuringRun', { key: 'during-run', version: 1 })
+					.unique({ 'data.key': 'during-run' })
+					.debounce(50)
+					.save();
+				await agenda.start();
+				await firstRunStarted;
+
+				// Saved while version 1 is running: this must schedule another run
+				// for version 2 instead of being overwritten when version 1 ends.
+				await agenda
+					.create('debounceDuringRun', { key: 'during-run', version: 2 })
+					.unique({ 'data.key': 'during-run' })
+					.debounce(100)
+					.save();
+				releaseFirstRun();
+
+				const deadline = Date.now() + 5000;
+				while (versions.length < 2 && Date.now() < deadline) {
+					await new Promise(resolve => setTimeout(resolve, 50));
+				}
+				expect(versions).toEqual([1, 2]);
+			});
 		});
 	});
 }

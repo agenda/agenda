@@ -38,6 +38,14 @@ export class Job<DATA = unknown | void> {
 	/** Set by the end write of run(): the lock is released, touch() must not take it again. */
 	private runEnded = false;
 
+	/**
+	 * The nextRunAt the start write of the current run stored. touch() and the end write pass
+	 * it as expectedNextRunAt, so a save() during the run that rescheduled the job (debounced
+	 * or unique) keeps its nextRunAt instead of being overwritten with the start value.
+	 * Undefined outside a run, where writes stay unconditional.
+	 */
+	private nextRunAtAtRunStart?: Date | null;
+
 	getCanceledMessage() {
 		return typeof this.canceled === 'object'
 			? this.canceled?.message || this.canceled
@@ -541,7 +549,8 @@ export class Job<DATA = unknown | void> {
 			try {
 				saved = await this.agenda.db.saveJobState(this.attrs, {
 					lastModifiedBy: this.agenda.attrs.name || undefined,
-					expectedLockedAt: heldLockedAt
+					expectedLockedAt: heldLockedAt,
+					expectedNextRunAt: this.nextRunAtAtRunStart
 				});
 			} catch (error) {
 				// A failed write usually did not land: keep expecting the lock the database still has,
@@ -717,6 +726,7 @@ export class Job<DATA = unknown | void> {
 			this.attrs.lastRunAt.toISOString()
 		);
 		this.computeNextRunAt();
+		this.nextRunAtAtRunStart = this.attrs.nextRunAt ?? null;
 		await this.serializeLockWrite(async () => {
 			// The job may have waited in the local queue for a large part of its lock lifetime.
 			// Refresh the lock with the start write, so the lock lifetime counts from the start of the
@@ -885,7 +895,8 @@ export class Job<DATA = unknown | void> {
 					this.runEnded = true;
 					return this.agenda.db.saveJobState(this.attrs, {
 						lastModifiedBy: this.agenda.attrs.name || undefined,
-						expectedLockedAt: heldLockedAt
+						expectedLockedAt: heldLockedAt,
+						expectedNextRunAt: this.nextRunAtAtRunStart
 					});
 				});
 				if (saved === false) {
@@ -939,7 +950,18 @@ export class Job<DATA = unknown | void> {
 			if (succeeded && !this.attrs.nextRunAt) {
 				const definition = this.agenda.definitions[this.attrs.name];
 				const shouldRemove = definition?.removeOnComplete ?? this.agenda.attrs.removeOnComplete;
-				if (shouldRemove) {
+				if (shouldRemove && this.attrs._id) {
+					// A save() during the run may have scheduled another run, which the end
+					// write preserved in the database without updating this.attrs. Do not
+					// remove a job that is due to run again.
+					const stored = await this.agenda.db
+						.getJobById(this.attrs._id.toString())
+						.catch(() => null);
+					if (stored?.nextRunAt) {
+						this.attrs.nextRunAt = stored.nextRunAt;
+					}
+				}
+				if (shouldRemove && !this.attrs.nextRunAt) {
 					try {
 						await this.remove();
 						log('[%s:%s] auto-removed completed one-time job', this.attrs.name, this.attrs._id);

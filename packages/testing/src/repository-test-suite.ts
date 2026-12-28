@@ -918,6 +918,76 @@ export function repositoryTestSuite(config: RepositoryTestConfig): void {
 			});
 		});
 
+		describe('saveJobState with expectedNextRunAt (preserve a save made during a run)', () => {
+			const saveDue = (name: string) =>
+				repo.saveJob(
+					{ name, priority: 0, nextRunAt: new Date(Date.now() - 1000), type: 'normal', data: {} },
+					undefined
+				);
+
+			it('should keep a nextRunAt set after the run started', async () => {
+				const saved = await saveDue('cas-nextrun-preserve');
+				const locked = await repo.lockJob(saved, undefined);
+				const renewed = new Date(Date.now() + 5000);
+
+				// The start write of a one-time job stores nextRunAt null.
+				await repo.saveJobState(
+					{ ...locked!, lockedAt: renewed, nextRunAt: null },
+					{ expectedLockedAt: locked!.lockedAt!, expectedNextRunAt: locked!.nextRunAt }
+				);
+
+				// A save() during the run reschedules the job.
+				const rescheduled = new Date(Date.now() + 60000);
+				await repo.saveJob(
+					{
+						_id: saved._id,
+						name: saved.name,
+						priority: saved.priority,
+						type: saved.type,
+						data: saved.data,
+						nextRunAt: rescheduled
+					},
+					undefined
+				);
+
+				// The end write must not overwrite the rescheduled nextRunAt, but the
+				// other state fields still land.
+				const finishedAt = new Date();
+				const result = await repo.saveJobState(
+					{ ...locked!, lockedAt: undefined, nextRunAt: null, lastFinishedAt: finishedAt },
+					{ expectedLockedAt: renewed, expectedNextRunAt: null }
+				);
+
+				expect(result).toBe(true);
+				const retrieved = await repo.getJobById(saved._id!.toString());
+				expect(retrieved!.nextRunAt!.getTime()).toBe(rescheduled.getTime());
+				expect(retrieved!.lockedAt == null).toBe(true);
+				expect(retrieved!.lastFinishedAt!.getTime()).toBe(finishedAt.getTime());
+			});
+
+			it('should write nextRunAt while it still equals the expected value', async () => {
+				const saved = await saveDue('cas-nextrun-write');
+				const locked = await repo.lockJob(saved, undefined);
+				const renewed = new Date(Date.now() + 5000);
+
+				await repo.saveJobState(
+					{ ...locked!, lockedAt: renewed, nextRunAt: null },
+					{ expectedLockedAt: locked!.lockedAt!, expectedNextRunAt: locked!.nextRunAt }
+				);
+
+				// No save during the run: a retry scheduled by the end write lands.
+				const retryAt = new Date(Date.now() + 30000);
+				const result = await repo.saveJobState(
+					{ ...locked!, lockedAt: undefined, nextRunAt: retryAt },
+					{ expectedLockedAt: renewed, expectedNextRunAt: null }
+				);
+
+				expect(result).toBe(true);
+				const retrieved = await repo.getJobById(saved._id!.toString());
+				expect(retrieved!.nextRunAt!.getTime()).toBe(retryAt.getTime());
+			});
+		});
+
 		describe.skipIf(config.skip?.uniqueConstraints)('saveJob with unique() under concurrency', () => {
 			// Concurrent saves with the same unique values must not interleave their "find the
 			// matching job" and "insert or update it" steps: that inserted duplicates.
