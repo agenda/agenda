@@ -963,6 +963,17 @@ export function repositoryTestSuite(config: RepositoryTestConfig): void {
 				expect(retrieved!.nextRunAt!.getTime()).toBe(rescheduled.getTime());
 				expect(retrieved!.lockedAt == null).toBe(true);
 				expect(retrieved!.lastFinishedAt!.getTime()).toBe(finishedAt.getTime());
+
+				// A scan at the rescheduled time must find the job: the stored
+				// nextRunAt and the backend's due index must agree.
+				const next = await repo.getNextJobToRun(
+					saved.name,
+					new Date(rescheduled.getTime() + 5000),
+					new Date(rescheduled.getTime() - 600000),
+					new Date(rescheduled.getTime() + 1000),
+					undefined
+				);
+				expect(next?._id?.toString()).toBe(saved._id!.toString());
 			});
 
 			it('should write nextRunAt while it still equals the expected value', async () => {
