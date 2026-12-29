@@ -1,5 +1,23 @@
 # agenda-rest
 
+## 6.1.10
+
+### Patch Changes
+
+- Updated dependencies [dc2b21b]
+- Updated dependencies [796bdc4]
+- Updated dependencies [c71faf5]
+- Updated dependencies [c2f32e7]
+- Updated dependencies [9e47cce]
+- Updated dependencies [eb92c27]
+- Updated dependencies [77c1b0b]
+- Updated dependencies [97cf059]
+- Updated dependencies [15fca2e]
+- Updated dependencies [215dd8a]
+- Updated dependencies [dea7894]
+  - agenda@6.3.0
+  - @agendajs/mongo-backend@5.0.0
+
 ## 6.1.9
 
 ### Patch Changes
