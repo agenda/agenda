@@ -276,12 +276,22 @@ export class JobProcessor {
 			};
 
 			// Handle timeout
-			if (opts.timeout !== undefined) {
+			const startTimeout = (remaining: number) => {
+				// setTimeout cannot wait longer than this, so a longer timeout takes several timers
+				const wait = Math.min(remaining, MAX_SAFE_32BIT_INTEGER);
 				timeoutId = setTimeout(() => {
+					if (remaining > wait) {
+						startTimeout(remaining - wait);
+						return;
+					}
 					const running = this.runningJobs.length;
 					log.extend('drain')('timeout reached, %d jobs still running', running);
 					finish({ completed, running, timedOut: true, aborted: false });
-				}, Math.min(opts.timeout, MAX_SAFE_32BIT_INTEGER));
+				}, wait);
+			};
+
+			if (opts.timeout !== undefined && opts.timeout !== Infinity) {
+				startTimeout(opts.timeout);
 			}
 
 			// Handle abort signal
