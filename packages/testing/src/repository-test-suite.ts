@@ -966,6 +966,135 @@ export function repositoryTestSuite(config: RepositoryTestConfig): void {
 			});
 		});
 
+		describe('saveJobState with expectedNextRunAt (preserve a save made during a run)', () => {
+			const saveDue = (name: string) =>
+				repo.saveJob(
+					{ name, priority: 0, nextRunAt: new Date(Date.now() - 1000), type: 'normal', data: {} },
+					undefined
+				);
+
+			it('should keep a nextRunAt set after the run started', async () => {
+				const saved = await saveDue('cas-nextrun-preserve');
+				const locked = await repo.lockJob(saved, undefined);
+				const renewed = new Date(Date.now() + 5000);
+
+				// The start write of a one-time job stores nextRunAt null.
+				await repo.saveJobState(
+					{ ...locked!, lockedAt: renewed, nextRunAt: null },
+					{ expectedLockedAt: locked!.lockedAt!, expectedNextRunAt: locked!.nextRunAt }
+				);
+
+				// A save() during the run reschedules the job.
+				const rescheduled = new Date(Date.now() + 60000);
+				await repo.saveJob(
+					{
+						_id: saved._id,
+						name: saved.name,
+						priority: saved.priority,
+						type: saved.type,
+						data: saved.data,
+						nextRunAt: rescheduled
+					},
+					undefined
+				);
+
+				// The end write must not overwrite the rescheduled nextRunAt, but the
+				// other state fields still land.
+				const finishedAt = new Date();
+				const result = await repo.saveJobState(
+					{ ...locked!, lockedAt: undefined, nextRunAt: null, lastFinishedAt: finishedAt },
+					{ expectedLockedAt: renewed, expectedNextRunAt: null }
+				);
+
+				expect(result).toBe(true);
+				const retrieved = await repo.getJobById(saved._id!.toString());
+				expect(retrieved!.nextRunAt!.getTime()).toBe(rescheduled.getTime());
+				expect(retrieved!.lockedAt == null).toBe(true);
+				expect(retrieved!.lastFinishedAt!.getTime()).toBe(finishedAt.getTime());
+
+				// A scan at the rescheduled time must find the job: the stored
+				// nextRunAt and the backend's due index must agree.
+				const next = await repo.getNextJobToRun(
+					saved.name,
+					new Date(rescheduled.getTime() + 5000),
+					new Date(rescheduled.getTime() - 600000),
+					new Date(rescheduled.getTime() + 1000),
+					undefined
+				);
+				expect(next?._id?.toString()).toBe(saved._id!.toString());
+			});
+
+			it('should keep the rescheduled priority ordering on the end write', async () => {
+				const saved = await saveDue('cas-nextrun-priority');
+				const locked = await repo.lockJob(saved, undefined);
+				const renewed = new Date(Date.now() + 5000);
+
+				await repo.saveJobState(
+					{ ...locked!, lockedAt: renewed, nextRunAt: null },
+					{ expectedLockedAt: locked!.lockedAt!, expectedNextRunAt: locked!.nextRunAt }
+				);
+
+				// A save() during the run reschedules the job and raises its
+				// priority; another job is due at the same time in between.
+				const rescheduled = new Date(Date.now() + 60000);
+				await repo.saveJob(
+					{
+						_id: saved._id,
+						name: saved.name,
+						priority: 20,
+						type: saved.type,
+						data: saved.data,
+						nextRunAt: rescheduled
+					},
+					undefined
+				);
+				await repo.saveJob(
+					{ name: saved.name, priority: 10, nextRunAt: rescheduled, type: 'normal', data: {} },
+					undefined
+				);
+
+				// The end write still carries the old priority 0. Preserving the
+				// rescheduled nextRunAt must not rewrite its ordering with that
+				// stale priority, so the priority 20 job still comes first.
+				const result = await repo.saveJobState(
+					{ ...locked!, lockedAt: undefined, nextRunAt: null },
+					{ expectedLockedAt: renewed, expectedNextRunAt: null }
+				);
+				expect(result).toBe(true);
+
+				const next = await repo.getNextJobToRun(
+					saved.name,
+					new Date(rescheduled.getTime() + 5000),
+					new Date(rescheduled.getTime() - 600000),
+					new Date(rescheduled.getTime() + 1000),
+					undefined
+				);
+				expect(next?._id?.toString()).toBe(saved._id!.toString());
+			});
+
+			it('should write nextRunAt while it still equals the expected value', async () => {
+				const saved = await saveDue('cas-nextrun-write');
+				const locked = await repo.lockJob(saved, undefined);
+				const renewed = new Date(Date.now() + 5000);
+
+				await repo.saveJobState(
+					{ ...locked!, lockedAt: renewed, nextRunAt: null },
+					{ expectedLockedAt: locked!.lockedAt!, expectedNextRunAt: locked!.nextRunAt }
+				);
+
+				// No save during the run: a retry scheduled by the end write lands.
+				const retryAt = new Date(Date.now() + 30000);
+				const result = await repo.saveJobState(
+					{ ...locked!, lockedAt: undefined, nextRunAt: retryAt },
+					{ expectedLockedAt: renewed, expectedNextRunAt: null }
+				);
+
+				expect(result).toBe(true);
+				const retrieved = await repo.getJobById(saved._id!.toString());
+				expect(retrieved!.nextRunAt!.getTime()).toBe(retryAt.getTime());
+			});
+		});
+
 		describe.skipIf(config.skip?.uniqueConstraints)('saveJob with unique() under concurrency', () => {
 			// Concurrent saves with the same unique values must not interleave their "find the
 			// matching job" and "insert or update it" steps: that inserted duplicates.

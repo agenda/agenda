@@ -4,7 +4,7 @@
  * This file exports a test factory for job debounce tests.
  */
 
-import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll, vi } from 'vitest';
 import type { AgendaBackend } from 'agenda';
 import { Agenda } from 'agenda';
 
@@ -446,6 +446,102 @@ export function debounceTestSuite(config: DebounceTestConfig): void {
 				// Only one job should exist
 				const result = await agenda.queryJobs({ name: 'debounceExec' });
 				expect(result.jobs.length).toBe(1);
+			});
+			it('should run a debounced save made while the job is running', async () => {
+				const versions: number[] = [];
+				let releaseFirstRun!: () => void;
+				const firstRunGate = new Promise<void>(resolve => {
+					releaseFirstRun = resolve;
+				});
+				let markStarted!: () => void;
+				const firstRunStarted = new Promise<void>(resolve => {
+					markStarted = resolve;
+				});
+
+				agenda.define('debounceDuringRun', async job => {
+					versions.push(job.attrs.data.version);
+					if (job.attrs.data.version === 1) {
+						markStarted();
+						await firstRunGate;
+					}
+				});
+
+				await agenda
+					.create('debounceDuringRun', { key: 'during-run', version: 1 })
+					.unique({ 'data.key': 'during-run' })
+					.debounce(50)
+					.save();
+				await agenda.start();
+				await firstRunStarted;
+
+				// Saved while version 1 is running: this must schedule another run
+				// for version 2 instead of being overwritten when version 1 ends.
+				await agenda
+					.create('debounceDuringRun', { key: 'during-run', version: 2 })
+					.unique({ 'data.key': 'during-run' })
+					.debounce(100)
+					.save();
+				releaseFirstRun();
+
+				const deadline = Date.now() + 5000;
+				while (versions.length < 2 && Date.now() < deadline) {
+					await new Promise(resolve => setTimeout(resolve, 50));
+				}
+				expect(versions).toEqual([1, 2]);
+			});
+
+			it('should keep a rescheduled job when the removeOnComplete read fails', async () => {
+				let releaseFirstRun!: () => void;
+				const firstRunGate = new Promise<void>(resolve => {
+					releaseFirstRun = resolve;
+				});
+				let markStarted!: () => void;
+				const firstRunStarted = new Promise<void>(resolve => {
+					markStarted = resolve;
+				});
+
+				agenda.define('debounceDuringRunRemove', async job => {
+					if (job.attrs.data.version === 1) {
+						markStarted();
+						await firstRunGate;
+					}
+				}, { removeOnComplete: true });
+
+				await agenda
+					.create('debounceDuringRunRemove', { key: 'during-run-remove', version: 1 })
+					.unique({ 'data.key': 'during-run-remove' })
+					.debounce(50)
+					.save();
+				await agenda.start();
+				await firstRunStarted;
+
+				// Reschedule far in the future while version 1 is running.
+				await agenda
+					.create('debounceDuringRunRemove', { key: 'during-run-remove', version: 2 })
+					.unique({ 'data.key': 'during-run-remove' })
+					.debounce(60_000)
+					.save();
+
+				// The cleanup read after the run fails once. Cleanup must be
+				// skipped instead of deleting the rescheduled job by ID.
+				const getJobByIdSpy = vi
+					.spyOn(backend.repository, 'getJobById')
+					.mockRejectedValueOnce(new Error('read failed'));
+				const removeJobsSpy = vi.spyOn(backend.repository, 'removeJobs');
+				try {
+					releaseFirstRun();
+					await new Promise(resolve => setTimeout(resolve, 300));
+
+					expect(getJobByIdSpy).toHaveBeenCalled();
+					expect(removeJobsSpy).not.toHaveBeenCalled();
+					const result = await agenda.queryJobs({ name: 'debounceDuringRunRemove' });
+					expect(result.jobs.length).toBe(1);
+					expect((result.jobs[0].data as { version: number }).version).toBe(2);
+					expect(result.jobs[0].nextRunAt!.getTime()).toBeGreaterThan(Date.now());
+				} finally {
+					getJobByIdSpy.mockRestore();
+					removeJobsSpy.mockRestore();
+				}
 			});
 		});
 	});

@@ -871,20 +871,57 @@ export class RedisJobRepository implements JobRepository {
 	}
 
 	/**
-	 * Lua script that writes job state fields only if the job's lock is still the expected one.
+	 * Lua script that writes job state fields, optionally only if the job's lock is still
+	 * the expected one, and optionally preserving a nextRunAt that changed since the run
+	 * started (a save() during the run rescheduled the job).
 	 *
 	 * KEYS[1] = job:{id} hash
-	 * ARGV[1] = expected lockedAt (epoch ms)
-	 * ARGV[2..] = hash field/value pairs to write
-	 * Returns 1 if written, 0 if the job does not exist or its lockedAt differs.
+	 * KEYS[2] = jobs:by_next_run_at sorted set
+	 * ARGV[1] = expected lockedAt (epoch ms), or '' for no lock check
+	 * ARGV[2] = expected nextRunAt (ISO string or 'null'), or '' to always overwrite it
+	 * ARGV[3] = job id (sorted set member)
+	 * ARGV[4] = by_next_run_at score for the nextRunAt being written
+	 * ARGV[5..] = hash field/value pairs to write
+	 * Returns {1, effectiveNextRunAt} if written, {0, ''} if the job does not exist or
+	 * its lockedAt differs from ARGV[1].
 	 */
-	private static readonly SAVE_JOB_STATE_IF_LOCKED_SCRIPT = `
-		local stored = redis.call('HGET', KEYS[1], 'lockedAtMs')
-		if not stored or stored == 'null' or tonumber(stored) ~= tonumber(ARGV[1]) then
-			return 0
+	private static readonly SAVE_JOB_STATE_SCRIPT = `
+		if redis.call('EXISTS', KEYS[1]) == 0 then
+			return {0, ''}
 		end
-		redis.call('HSET', KEYS[1], unpack(ARGV, 2))
-		return 1
+		if ARGV[1] ~= '' then
+			local stored = redis.call('HGET', KEYS[1], 'lockedAtMs')
+			if not stored or stored == 'null' or tonumber(stored) ~= tonumber(ARGV[1]) then
+				return {0, ''}
+			end
+		end
+		local storedNextRunAt = redis.call('HGET', KEYS[1], 'nextRunAt') or 'null'
+		local preserveNextRunAt = ARGV[2] ~= '' and storedNextRunAt ~= ARGV[2]
+		local fields = {}
+		local effectiveNextRunAt = storedNextRunAt
+		for i = 5, #ARGV, 2 do
+			if ARGV[i] == 'nextRunAt' then
+				if not preserveNextRunAt then
+					effectiveNextRunAt = ARGV[i + 1]
+					fields[#fields + 1] = ARGV[i]
+					fields[#fields + 1] = ARGV[i + 1]
+				end
+			else
+				fields[#fields + 1] = ARGV[i]
+				fields[#fields + 1] = ARGV[i + 1]
+			end
+		end
+		redis.call('HSET', KEYS[1], unpack(fields))
+		-- Update the sorted set score in the same script, but only when this
+		-- write sets nextRunAt. A separate ZADD after this script returns can
+		-- overwrite a reschedule another connection made in between, and
+		-- recomputing the score for a preserved nextRunAt would rewrite it
+		-- with this writer's stale priority, so a preserved schedule keeps
+		-- the score its own save() wrote.
+		if not preserveNextRunAt then
+			redis.call('ZADD', KEYS[2], tonumber(ARGV[4]), ARGV[3])
+		end
+		return {1, effectiveNextRunAt}
 	`;
 
 	async saveJobState(
@@ -898,13 +935,6 @@ export class RedisJobRepository implements JobRepository {
 		const jobId = job._id.toString();
 		const now = new Date().toISOString();
 		const jobKey = this.key(`job:${jobId}`);
-
-		// The conditional write checks existence itself (atomically, in the script).
-		if (!options?.expectedLockedAt && !(await this.redis.exists(jobKey))) {
-			throw new Error(
-				`job ${job._id} (name: ${job.name}) cannot be updated in the database, maybe it does not exist anymore?`
-			);
-		}
 
 		// Update state fields
 		const updates: Record<string, string> = {
@@ -921,31 +951,29 @@ export class RedisJobRepository implements JobRepository {
 			updatedAt: now
 		};
 
-		if (options?.expectedLockedAt) {
-			// compare-and-set: only write while the lock is still the one this worker holds
-			const written = await this.redis.eval(
-				RedisJobRepository.SAVE_JOB_STATE_IF_LOCKED_SCRIPT,
-				1,
-				jobKey,
-				String(options.expectedLockedAt.getTime()),
-				...Object.entries(updates).flat()
-			);
-			if (written !== 1) {
+		// One script for every write, conditional or not, so the hash fields and
+		// the by_next_run_at score always change atomically together.
+		const [written] = (await this.redis.eval(
+			RedisJobRepository.SAVE_JOB_STATE_SCRIPT,
+			2,
+			jobKey,
+			this.key('jobs:by_next_run_at'),
+			options?.expectedLockedAt
+				? String(options.expectedLockedAt.getTime())
+				: '',
+			options?.expectedNextRunAt !== undefined
+				? options.expectedNextRunAt?.toISOString() || 'null'
+				: '',
+			jobId,
+			String(this.getJobScore(job.nextRunAt ?? null, job.priority)),
+			...Object.entries(updates).flat()
+		)) as [number, string];
+		if (written !== 1) {
+			if (options?.expectedLockedAt) {
 				return false;
 			}
-		} else {
-			await this.redis.hset(jobKey, updates);
-		}
-
-		// Update the sorted set score for nextRunAt
-		if (job.nextRunAt) {
-			const score = this.getJobScore(job.nextRunAt, job.priority);
-			await this.redis.zadd(this.key('jobs:by_next_run_at'), score, jobId);
-		} else {
-			await this.redis.zadd(
-				this.key('jobs:by_next_run_at'),
-				Number.MAX_SAFE_INTEGER,
-				jobId
+			throw new Error(
+				`job ${job._id} (name: ${job.name}) cannot be updated in the database, maybe it does not exist anymore?`
 			);
 		}
 		return true;

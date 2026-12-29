@@ -23,6 +23,17 @@ export interface SaveJobStateOptions extends JobRepositoryOptions {
 	 * The comparison is at millisecond precision (lockedAt values are JavaScript dates).
 	 */
 	expectedLockedAt?: Date;
+	/**
+	 * Guards the nextRunAt write: nextRunAt is only overwritten if the stored value still
+	 * equals this (including null). The job processor passes the nextRunAt it wrote when the
+	 * run started, so a save() made while the job was running (for example a debounced or
+	 * unique save scheduling another run) is not overwritten by touch() or the end write.
+	 * The other state fields are still written either way.
+	 *
+	 * The comparison is at millisecond precision (nextRunAt values are JavaScript dates).
+	 * Backends that predate this option ignore it and overwrite nextRunAt as before.
+	 */
+	expectedNextRunAt?: Date | null;
 }
 
 /**

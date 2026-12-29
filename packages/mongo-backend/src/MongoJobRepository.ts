@@ -823,6 +823,36 @@ export class MongoJobRepository implements JobRepository {
 			filter.lockedAt = new Date(options.expectedLockedAt);
 		}
 
+		if (options?.expectedNextRunAt !== undefined) {
+			// Only overwrite nextRunAt while it still equals the value the run started
+			// with. If a save() during the run rescheduled the job, that write wins and
+			// this one leaves nextRunAt alone, writing the other state fields only.
+			const expectedNextRunAt = options.expectedNextRunAt
+				? new Date(options.expectedNextRunAt)
+				: null;
+			const guarded = await this.collection.updateOne(
+				{ ...filter, nextRunAt: expectedNextRunAt },
+				{ $set }
+			);
+			if (guarded.matchedCount === 1) {
+				return true;
+			}
+			const stateWithoutNextRunAt = { ...$set };
+			delete (stateWithoutNextRunAt as Partial<typeof $set>).nextRunAt;
+			const result = await this.collection.updateOne(filter, {
+				$set: stateWithoutNextRunAt
+			});
+			if (options?.expectedLockedAt) {
+				return result.matchedCount === 1;
+			}
+			if (!result.acknowledged || result.matchedCount !== 1) {
+				throw new Error(
+					`job ${job._id} (name: ${job.name}) cannot be updated in the database, maybe it does not exist anymore?`
+				);
+			}
+			return true;
+		}
+
 		const result = await this.collection.updateOne(filter, {
 			$set
 		});
