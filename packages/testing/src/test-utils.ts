@@ -2,6 +2,7 @@
  * Shared test utilities for Agenda test suites
  */
 
+import { once, type EventEmitter } from 'node:events';
 import type { Agenda, AgendaEventName } from 'agenda';
 
 /**
@@ -9,6 +10,20 @@ import type { Agenda, AgendaEventName } from 'agenda';
  */
 export const delay = (ms: number): Promise<void> =>
 	new Promise(resolve => setTimeout(resolve, ms));
+
+export async function startAndWaitForEvent(
+	agenda: EventEmitter & Pick<Agenda, 'start'>,
+	event: AgendaEventName
+): Promise<void> {
+	const controller = new AbortController();
+	const timeout = setTimeout(() => controller.abort(), 10000);
+	try {
+		await Promise.all([once(agenda, event, { signal: controller.signal }), agenda.start()]);
+	} finally {
+		clearTimeout(timeout);
+		controller.abort();
+	}
+}
 
 /**
  * Wait for a single event with timeout
