@@ -95,6 +95,17 @@ describe('Date Constraints Utilities', () => {
 			expect(result).toBeNull();
 		});
 
+		it('does not treat duplicate skip days as all days skipped', () => {
+			const monday = new Date('2024-01-15T10:00:00Z'); // Monday
+			// Seven entries, but only Sunday (0) is actually skipped
+			const result = applySkipDays(monday, [0, 0, 0, 0, 0, 0, 0]);
+			expect(result?.getTime()).toBe(monday.getTime());
+			// Duplicates of a skipped day still move to the next valid day
+			const sunday = new Date('2024-01-14T10:00:00Z'); // Sunday
+			const moved = applySkipDays(sunday, [0, 0, 0, 0, 0, 0, 0]);
+			expect(moved?.getUTCDay()).toBe(1); // Monday
+		});
+
 		it('skips multiple consecutive days', () => {
 			const friday = new Date('2024-01-12T10:00:00Z'); // Friday
 			// Skip Friday (5), Saturday (6), Sunday (0)

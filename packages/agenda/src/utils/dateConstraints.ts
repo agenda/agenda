@@ -53,8 +53,14 @@ export function applySkipDays(
 		return date;
 	}
 
-	// Validate skip days - if all days are skipped, return null
-	if (skipDays.length >= 7) {
+	// Validate skip days - if all days are skipped, return null.
+	// Count distinct valid weekdays so duplicate entries (e.g. stored
+	// attrs that never went through Job.skipDays) are not mistaken
+	// for every day being skipped.
+	const distinctSkipDays = new Set(
+		skipDays.filter((day) => Number.isInteger(day) && day >= 0 && day <= 6)
+	);
+	if (distinctSkipDays.size >= 7) {
 		log('all days are marked as skip days, returning null');
 		return null;
 	}
