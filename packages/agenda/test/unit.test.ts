@@ -390,6 +390,28 @@ describe('Job Unit Tests', () => {
 			expect(job.attrs.nextRunAt).toBeDefined();
 			expect(job.attrs.nextRunAt!.getTime()).toBeGreaterThan(Date.now());
 		});
+
+		it('throws on an unparseable string instead of scheduling for now', () => {
+			const job = new Job(agenda, { name: 'demo', type: 'normal' });
+			// date.js returns the current time when it cannot parse the
+			// string, so without a check the job would run immediately
+			const before = job.attrs.nextRunAt;
+			expect(() => job.schedule('every second')).toThrow(/Invalid schedule time/);
+			expect(job.attrs.nextRunAt).toBe(before);
+		});
+
+		it('still accepts a string that means now', () => {
+			const job = new Job(agenda, { name: 'demo', type: 'normal' });
+			job.schedule('now');
+			expect(Math.abs(job.attrs.nextRunAt!.getTime() - Date.now())).toBeLessThan(1000);
+		});
+
+		it('throws on an invalid Date', () => {
+			const job = new Job(agenda, { name: 'demo', type: 'normal' });
+			const before = job.attrs.nextRunAt;
+			expect(() => job.schedule(new Date('not a date'))).toThrow(/Invalid schedule time/);
+			expect(job.attrs.nextRunAt).toBe(before);
+		});
 	});
 
 	describe('priority', () => {

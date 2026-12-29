@@ -353,7 +353,24 @@ export class Job<DATA = unknown | void> {
 	schedule(time: string | Date): this {
 		const d = new Date(time);
 
-		let nextRunAt: Date | null = Number.isNaN(d.getTime()) ? date(time as string) : d;
+		let nextRunAt: Date | null;
+		if (!Number.isNaN(d.getTime())) {
+			nextRunAt = d;
+		} else if (typeof time === 'string') {
+			// date.js returns the offset unchanged when it cannot parse the
+			// string, so an unparseable time would silently schedule the job
+			// for now; detect that the same way computeFromRepeatAt does.
+			// Strings that genuinely mean now are the exception.
+			const offset = new Date();
+			const parsed = date(time, offset);
+			const meansNow = /^(now|in 0 (seconds?|minutes?|hours?|days?|weeks?|months?|years?))$/i.test(time.trim());
+			if (parsed.valueOf() === offset.valueOf() && !meansNow) {
+				throw new Error(`Invalid schedule time: ${time}`);
+			}
+			nextRunAt = parsed;
+		} else {
+			throw new Error(`Invalid schedule time: ${time}`);
+		}
 
 		// Apply date constraints if any are set
 		if (this.attrs.startDate || this.attrs.endDate || this.attrs.skipDays) {
