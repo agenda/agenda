@@ -384,6 +384,36 @@ describe('Job Unit Tests', () => {
 			expect(job.schedule('in 5 minutes')).toBe(job);
 		});
 
+		it('schedules "tomorrow at noon" on the next calendar day across spring-forward', () => {
+			const originalTZ = process.env.TZ;
+			process.env.TZ = 'America/New_York';
+			vi.useFakeTimers();
+			try {
+				vi.setSystemTime(new Date('2027-03-13T23:30:00-05:00'));
+				const job = new Job(agenda, { name: 'demo', type: 'normal' });
+				job.schedule('tomorrow at noon');
+				expect(job.attrs.nextRunAt?.toISOString()).toBe('2027-03-14T16:00:00.000Z');
+			} finally {
+				vi.useRealTimers();
+				process.env.TZ = originalTZ;
+			}
+		});
+
+		it('schedules "tomorrow at noon" on the next calendar day across fall-back', () => {
+			const originalTZ = process.env.TZ;
+			process.env.TZ = 'America/New_York';
+			vi.useFakeTimers();
+			try {
+				vi.setSystemTime(new Date('2027-11-07T00:30:00-04:00'));
+				const job = new Job(agenda, { name: 'demo', type: 'normal' });
+				job.schedule('tomorrow at noon');
+				expect(job.attrs.nextRunAt?.toISOString()).toBe('2027-11-08T17:00:00.000Z');
+			} finally {
+				vi.useRealTimers();
+				process.env.TZ = originalTZ;
+			}
+		});
+
 		it('accepts string time', () => {
 			const job = new Job(agenda, { name: 'demo', type: 'normal' });
 			job.schedule('in 5 minutes');
