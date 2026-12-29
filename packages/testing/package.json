@@ -1,6 +1,6 @@
 {
   "name": "@agendajs/testing",
-  "version": "6.2.9",
+  "version": "6.3.0",
   "description": "Conformance test suites for Agenda backends, notification channels and job loggers",
   "type": "module",
   "main": "dist/index.js",
