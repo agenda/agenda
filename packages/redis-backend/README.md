@@ -73,9 +73,6 @@ const backend = new RedisBackend({
   // Channel name for Pub/Sub notifications (default: 'agenda:notifications')
   channelName: 'agenda:notifications',
 
-  // Name to identify this Agenda instance (stored as lastModifiedBy)
-  name: 'worker-1',
-
   // Sort order for job queries
   sort: {
     nextRunAt: 'asc',

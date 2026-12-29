@@ -62,21 +62,19 @@ fastify.listen({ port: 3000 }, () => {
 import Koa from 'koa';
 import { Agenda } from 'agenda';
 import { MongoBackend } from '@agendajs/mongo-backend';
-import { createKoaMiddleware } from 'agendash';
+import { createKoaMiddlewareAsync } from 'agendash';
 
 const app = new Koa();
 const agenda = new Agenda({
   backend: new MongoBackend({ address: 'mongodb://localhost:27017/agenda' })
 });
 
-// Mount agendash at /dash
-const { router, middleware } = createKoaMiddleware(agenda, '/dash');
-app.use(middleware);
-app.use(router.routes());
-app.use(router.allowedMethods());
+// Mount agendash at the root
+const middlewares = await createKoaMiddlewareAsync(agenda);
+middlewares.forEach(mw => app.use(mw));
 
 app.listen(3000, () => {
-  console.log('Dashboard: http://localhost:3000/dash');
+  console.log('Dashboard: http://localhost:3000');
 });
 ```
 
@@ -84,6 +82,7 @@ app.listen(3000, () => {
 
 ```typescript
 import Hapi from '@hapi/hapi';
+import Inert from '@hapi/inert';
 import { Agenda } from 'agenda';
 import { MongoBackend } from '@agendajs/mongo-backend';
 import { createHapiPlugin } from 'agendash';
@@ -94,9 +93,10 @@ const agenda = new Agenda({
 
 const server = Hapi.server({ port: 3000 });
 
+await server.register(Inert);
 await server.register({
   plugin: createHapiPlugin(agenda),
-  options: { basePath: '/dash' }
+  routes: { prefix: '/dash' }
 });
 
 await server.start();
@@ -119,7 +119,7 @@ app.use('/dash', basicAuth({
 }));
 
 // Then mount agendash
-app.use('/dash', expressMiddleware(agenda));
+app.use('/dash', createExpressMiddleware(agenda));
 ```
 
 For production environments, consider using:

@@ -1000,7 +1000,7 @@ await agenda.nowDebounced(
   'updateSearchIndex',
   { entityType: 'products' },
   { 'data.entityType': 'products' },  // unique query
-  { delay: 2000 }                      // debounce options
+  2000                                 // debounce delay in milliseconds
 );
 ```
 
@@ -1658,15 +1658,14 @@ job.fail(new Error('insufficient disk space'));
 await job.save();
 ```
 
-### run(callback)
+### run()
 
-Runs the given `job` and calls `callback(err, job)` upon completion. Normally
+Runs the given `job`. Returns a Promise that resolves upon completion. Normally
 you never need to call this manually.
 
 ```js
-job.run((err, job) => {
-	console.log("I don't know why you would need to do this...");
-});
+await job.run();
+console.log("I don't know why you would need to do this...");
 ```
 
 ### save()
@@ -1676,7 +1675,7 @@ Saves the `job.attrs` into the database. Returns a Promise resolving to a Job in
 ```js
 try {
 	await job.save();
-	cosole.log('Successfully saved job to collection');
+	console.log('Successfully saved job to collection');
 } catch (e) {
 	console.error('Error saving job to collection');
 }
