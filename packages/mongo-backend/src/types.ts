@@ -31,8 +31,8 @@ export type MongoBackendConfig = MongoConnectionConfig & {
 	collection?: string;
 
 	/**
-	 * Whether to create indexes (default: true): the jobs index on connect, and the log
-	 * collection's indexes on its first log entry
+	 * Whether to create indexes (default: true): the lock index on connect, the queue size
+	 * index on the first count, and the log indexes on the first log entry.
 	 */
 	ensureIndex?: boolean;
 

@@ -246,7 +246,7 @@ Possible agenda config options:
 	collection?: string;
 	// MongoDB client options
 	options?: MongoClientOptions;
-	// Create indexes on connect (default: true)
+	// Automatically manage indexes (default: true)
 	ensureIndex?: boolean;
 	// Sort order for job queries
 	sort?: { [key: string]: SortDirection };

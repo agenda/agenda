@@ -769,6 +769,7 @@ describe('MongoBackend', () => {
 				data: {}
 			}, undefined);
 
+			await backendNoIndex.repository.getQueueSize();
 			const indexes = await db.collection(testCollection).indexes();
 			// Should only have _id index
 			expect(indexes).toHaveLength(1);
@@ -809,6 +810,89 @@ describe('MongoBackend', () => {
 
 			await backendWithIndex.disconnect();
 			await db.collection(testCollection).drop();
+		});
+
+		it('indexes queue size once on first use and reuses it after reconnect', async () => {
+			const collection = TEST_COLLECTION + '_queue_size';
+			const repo = new MongoJobRepository({ mongo: db, db: { collection } });
+			await repo.connect();
+
+			const jobs = db.collection(collection);
+			await jobs.insertMany([
+				{ name: 'a', nextRunAt: new Date(0) },
+				{ name: 'b', nextRunAt: new Date(0) },
+				{ name: 'c', nextRunAt: new Date(Date.now() + 60_000) },
+				{ name: 'd', nextRunAt: null },
+				{ name: 'e' }
+			]);
+			// A partial index cannot cover every due job.
+			await jobs.createIndex({ nextRunAt: 1, name: 1 }, { partialFilterExpression: { name: 'a' } });
+			expect(await jobs.indexExists('getQueueSizeIndex')).toBe(false);
+			const indexes = vi.spyOn(repo.collection, 'indexes');
+			const createIndex = vi.spyOn(repo.collection, 'createIndex');
+			expect(await Promise.all([repo.getQueueSize(), repo.getQueueSize()])).toEqual([2, 2]);
+			expect(indexes).toHaveBeenCalledTimes(1);
+			expect(createIndex).toHaveBeenCalledTimes(1);
+			expect((await jobs.indexes()).find(i => i.name === 'getQueueSizeIndex')?.key)
+				.toEqual({ nextRunAt: 1 });
+
+			await repo.disconnect();
+			await repo.connect();
+			const indexesAfterReconnect = vi.spyOn(repo.collection, 'indexes');
+			const createIndexAfterReconnect = vi.spyOn(repo.collection, 'createIndex');
+			expect(await repo.getQueueSize()).toBe(2);
+			expect(indexesAfterReconnect).toHaveBeenCalledTimes(1);
+			expect(createIndexAfterReconnect).not.toHaveBeenCalled();
+
+			await repo.disconnect();
+			await jobs.drop();
+		});
+
+		it.each([
+			['manual', { nextRunAt: 1 }],
+			['agendash', { nextRunAt: -1, lastRunAt: -1, lastFinishedAt: -1 }]
+		] as const)('reuses an existing nextRunAt prefix (%s)', async (name, key) => {
+			const collection = TEST_COLLECTION + '_' + name;
+			const jobs = db.collection(collection);
+			await jobs.createIndex(key, { name });
+			const repo = new MongoJobRepository({ mongo: db, db: { collection } });
+			await repo.connect();
+			const createIndex = vi.spyOn(repo.collection, 'createIndex');
+
+			expect(await repo.getQueueSize()).toBe(0);
+			expect(createIndex).not.toHaveBeenCalled();
+
+			await repo.disconnect();
+			await jobs.drop();
+		});
+
+		it('does not mistake a nextRunAt-leading geospatial index for a queue index', async () => {
+			const collection = TEST_COLLECTION + '_geo_index';
+			const jobs = db.collection(collection);
+			await jobs.insertOne({ name: 'due', nextRunAt: new Date(0) });
+			await jobs.createIndex({ nextRunAt: 1, location: '2dsphere' });
+			const repo = new MongoJobRepository({ mongo: db, db: { collection } });
+			await repo.connect();
+
+			expect(await repo.getQueueSize()).toBe(1);
+			expect(await jobs.indexExists('getQueueSizeIndex')).toBe(true);
+
+			await repo.disconnect();
+			await jobs.drop();
+		});
+
+		it('can still count if the queue size index cannot be created', async () => {
+			const collection = TEST_COLLECTION + '_queue_index_failure';
+			const repo = new MongoJobRepository({ mongo: db, db: { collection } });
+			await repo.connect();
+			const createIndex = vi.spyOn(repo.collection, 'createIndex').mockRejectedValue(new Error('denied'));
+
+			expect(await repo.getQueueSize()).toBe(0);
+			expect(await repo.getQueueSize()).toBe(0);
+			expect(createIndex).toHaveBeenCalledTimes(1);
+
+			await repo.disconnect();
+			await db.collection(collection).drop();
 		});
 
 		it('should create the index when sort contains a custom key', async () => {

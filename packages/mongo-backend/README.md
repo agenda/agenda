@@ -71,7 +71,7 @@ interface IMongoBackendConfig {
   /** Name to identify this Agenda instance (stored as lastModifiedBy) */
   name?: string;
 
-  /** Whether to create indexes on connect (default: true) */
+  /** Whether to manage indexes automatically (default: true) */
   ensureIndex?: boolean;
 
   /** Sort order for job queries */
@@ -171,6 +171,14 @@ By default, MongoBackend automatically creates the `findAndLockNextJobIndex` ind
   "disabled": 1
 }
 ```
+
+The first call to `getQueueSize()` (including via `agenda.getRunningStats()`) creates
+`getQueueSizeIndex` on `{ nextRunAt: 1 }` unless a visible, non-partial index with
+ordinary ascending or descending keys already starts with `nextRunAt`. This lets
+MongoDB count due jobs across all names without scanning the collection. The first
+count waits for the build; on large collections you can create the index ahead of
+time. If the index check or build fails, the count still runs and the backend
+tries again on the next connection.
 
 To disable automatic index creation (e.g., if you manage indexes separately):
 
