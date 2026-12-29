@@ -666,6 +666,10 @@ export class Job<DATA = unknown | void> {
 
 		// Schedule retry
 		const nextRunAt = new Date(Date.now() + retryDelay);
+		if (this.attrs.endDate && nextRunAt > this.attrs.endDate) {
+			// Keep the regular run computed before the handler, if one is still due.
+			return;
+		}
 		this.attrs.nextRunAt = nextRunAt;
 
 		log(

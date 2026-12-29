@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { Agenda, toJobId } from '../src/index.js';
 import type { AgendaBackend, JobRepository, JobParameters } from '../src/index.js';
 import { exponential } from '../src/utils/backoff.js';
@@ -94,4 +94,45 @@ describe('backoff failCount reset for recurring jobs', () => {
 
 		expect(retries.length).toBeGreaterThan(retriesBefore);
 	});
+});
+
+describe('backoff endDate', () => {
+	it.each([
+		{ end: 999, interval: null, expected: null, retries: 0 },
+		{ end: 1000, interval: null, expected: 1000, retries: 1 },
+		{ end: 999, interval: 500, expected: 500, retries: 0 }
+	])(
+		'respects endDate at +$end ms with interval $interval',
+		async ({ end, interval, expected, retries }) => {
+			const agenda = new Agenda({ backend: new RecordingBackend() });
+			await agenda.ready;
+			const retry = vi.fn();
+			agenda.on('retry', retry);
+			agenda.define(
+				'report',
+				async () => {
+					throw new Error('transient');
+				},
+				{ backoff: () => 1000 }
+			);
+
+			const now = Date.now();
+			vi.useFakeTimers({ toFake: ['Date'], now });
+			try {
+				const endDate = new Date(now + end);
+				const job =
+					interval === null
+						? await agenda.schedule(new Date(now), 'report', {}, { endDate })
+						: await agenda.every(interval, 'report', {}, { endDate });
+
+				await job.run();
+
+				expect(job.attrs.failCount).toBe(1);
+				expect(job.attrs.nextRunAt).toEqual(expected === null ? null : new Date(now + expected));
+				expect(retry).toHaveBeenCalledTimes(retries);
+			} finally {
+				vi.useRealTimers();
+			}
+		}
+	);
 });
