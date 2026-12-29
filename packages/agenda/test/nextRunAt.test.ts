@@ -55,4 +55,14 @@ describe('computeFromInterval - numeric millisecond repeatInterval', () => {
 		);
 		expect(result?.getTime()).toBe(lastRunAt.getTime() + 5 * 60 * 1000);
 	});
+
+	it.each([0, -5000, '0', '-5000', '0 seconds', '-5 minutes'])(
+		'rejects a non-positive repeatInterval (%s) instead of scheduling in the past',
+		repeatInterval => {
+			const lastRunAt = new Date('2026-01-01T00:00:00.000Z');
+			expect(() =>
+				computeFromInterval(baseAttrs({ repeatInterval, lastRunAt, nextRunAt: lastRunAt }))
+			).toThrow(/invalid repeat interval/);
+		}
+	);
 });

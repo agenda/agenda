@@ -47,6 +47,12 @@ export const computeFromInterval = (attrs: JobParameters<unknown>): Date | null 
 				? Number(attrs.repeatInterval)
 				: undefined;
 
+	if (numericInterval !== undefined && !(numericInterval > 0)) {
+		throw new Error(
+			`failed to calculate nextRunAt due to invalid repeat interval (${attrs.repeatInterval}): interval must be positive`
+		);
+	}
+
 	if (numericInterval !== undefined) {
 		nextRunAt = attrs.lastRunAt
 			? new Date(lastRun.valueOf() + numericInterval)
@@ -70,12 +76,15 @@ export const computeFromInterval = (attrs: JobParameters<unknown>): Date | null 
 	}
 
 	if (isValidHumanInterval(attrs.repeatInterval)) {
-		if (!attrs.lastRunAt) {
-			nextRunAt = new Date(lastRun.valueOf());
-		} else {
-			const intervalValue = humanInterval(attrs.repeatInterval) as number;
-			nextRunAt = new Date(lastRun.valueOf() + intervalValue);
+		const intervalValue = humanInterval(attrs.repeatInterval) as number;
+		if (!(intervalValue > 0)) {
+			throw new Error(
+				`failed to calculate nextRunAt due to invalid repeat interval (${attrs.repeatInterval}): interval must be positive`
+			);
 		}
+		nextRunAt = attrs.lastRunAt
+			? new Date(lastRun.valueOf() + intervalValue)
+			: new Date(lastRun.valueOf());
 	}
 
 	if (!isValidDate(nextRunAt)) {

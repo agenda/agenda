@@ -575,7 +575,11 @@ export class Job<DATA = unknown | void> {
 
 	private computeNextRunAt() {
 		try {
-			if (this.attrs.repeatInterval) {
+			if (
+				this.attrs.repeatInterval !== undefined &&
+				this.attrs.repeatInterval !== null &&
+				this.attrs.repeatInterval !== ''
+			) {
 				const nextRunAt = computeFromInterval(this.attrs);
 				this.attrs.nextRunAt = nextRunAt;
 				if (nextRunAt) {

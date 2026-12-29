@@ -344,6 +344,13 @@ describe('Job Unit Tests', () => {
 			expect(job.repeatEvery('5 seconds')).toBe(job);
 		});
 
+		it('fails the job for a zero repeat interval instead of silently never running', () => {
+			const job = new Job(agenda, { name: 'demo', type: 'normal' });
+			job.repeatEvery(0);
+			expect(job.attrs.nextRunAt).toBeNull();
+			expect(job.attrs.failReason).toMatch(/invalid repeat interval/);
+		});
+
 		it('accepts timezone option', () => {
 			const job = new Job(agenda, { name: 'demo', type: 'normal' });
 			job.repeatEvery('0 6 * * *', { timezone: 'America/New_York' });
