@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { Agenda } from '../src/index.js';
 import type { AgendaBackend } from '../src/index.js';
 import type { JobRepository, RemoveJobsOptions } from '../src/types/JobRepository.js';
@@ -301,4 +301,92 @@ describe('drain() releases locks of jobs that never started', () => {
 		expect(started).toBe(1);
 		expect(repo.lockedCount('busy')).toBe(0);
 	}, 20000);
+
+	it.each([Infinity, 2 ** 31])('waits for the running job when the timeout is %s', async timeout => {
+		const agenda = new Agenda({ backend: new InMemoryBackend(), processEvery: 50 });
+		agenda.on('error', () => {});
+		let started = false;
+		agenda.define('busy', async () => {
+			started = true;
+			await delay(300);
+		});
+
+		await agenda.start();
+		await agenda.now('busy');
+		await waitFor(() => started);
+
+		expect(await agenda.drain(timeout)).toEqual({
+			completed: 1,
+			running: 0,
+			timedOut: false,
+			aborted: false
+		});
+	}, 20000);
+
+	describe('with a timeout longer than one setTimeout can wait', () => {
+		const maxDelay = 2 ** 31 - 1;
+
+		const drainBusyJob = async (timeout: number) => {
+			const agenda = new Agenda({ backend: new InMemoryBackend(), processEvery: 50 });
+			agenda.on('error', () => {});
+			let started = false;
+			let finishJob = () => {};
+			agenda.define('busy', async () => {
+				started = true;
+				await new Promise<void>(resolve => {
+					finishJob = resolve;
+				});
+			});
+
+			await agenda.start();
+			await agenda.now('busy');
+			await waitFor(() => started);
+
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+			const onSettled = vi.fn();
+			const result = agenda.drain(timeout);
+			result.then(onSettled);
+			// Let drain() release its locks and start waiting for the job
+			await new Promise<void>(resolve => setImmediate(resolve));
+			return { result, onSettled, finishJob: () => finishJob() };
+		};
+
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
+		it.each([Infinity, maxDelay + 1000])(
+			'still waits after the first timer when the timeout is %s',
+			async timeout => {
+				const { result, onSettled, finishJob } = await drainBusyJob(timeout);
+
+				await vi.advanceTimersByTimeAsync(maxDelay + 500);
+				expect(onSettled).not.toHaveBeenCalled();
+
+				finishJob();
+				expect(await result).toEqual({
+					completed: 1,
+					running: 0,
+					timedOut: false,
+					aborted: false
+				});
+			}
+		);
+
+		it('times out once the whole timeout has passed', async () => {
+			const { result, onSettled, finishJob } = await drainBusyJob(maxDelay + 1000);
+
+			await vi.advanceTimersByTimeAsync(maxDelay + 999);
+			expect(onSettled).not.toHaveBeenCalled();
+
+			await vi.advanceTimersByTimeAsync(1);
+			expect(await result).toEqual({
+				completed: 0,
+				running: 1,
+				timedOut: true,
+				aborted: false
+			});
+			finishJob();
+		});
+	});
 });
