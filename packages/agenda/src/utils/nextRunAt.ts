@@ -1,9 +1,9 @@
 import { DateTime } from 'luxon';
-import date from 'date.js';
 import debug from 'debug';
 import { CronExpressionParser } from 'cron-parser';
 import humanInterval from 'human-interval';
 import { isValidDate } from './isValidDate.js';
+import { parseDate } from './parseDate.js';
 import { applyAllDateConstraints } from './dateConstraints.js';
 import type { JobParameters } from '../types/JobParameters.js';
 
@@ -118,21 +118,21 @@ export function computeFromRepeatAt(attrs: JobParameters<unknown>): Date | null 
 		throw new Error('repeatAt is required');
 	}
 
-	const nextDate = date(repeatAt).valueOf();
+	const nextDate = parseDate(repeatAt).valueOf();
 
 	// If you do not specify offset date for below test it will fail for ms
 	const offset = Date.now();
 
-	if (offset === date(repeatAt, new Date(offset)).valueOf()) {
+	if (offset === parseDate(repeatAt, new Date(offset)).valueOf()) {
 		log('[%s:%s] failed to calculate repeatAt due to invalid format', attrs.name, attrs._id);
 		throw new Error('failed to calculate repeatAt time due to invalid format');
 	}
 
 	let nextRunAt: Date;
 	if (nextDate === lastRun.valueOf()) {
-		nextRunAt = date('tomorrow at ' + repeatAt);
+		nextRunAt = parseDate('tomorrow at ' + repeatAt);
 	} else {
-		nextRunAt = date(repeatAt);
+		nextRunAt = parseDate(repeatAt);
 	}
 
 	// Apply date constraints (startDate, endDate, skipDays)

@@ -1,4 +1,3 @@
-import date from 'date.js';
 import debug from 'debug';
 import { ChildProcess, fork } from 'child_process';
 import type { Agenda } from './index.js';
@@ -7,6 +6,7 @@ import { JobParameters, datefields, TJobDatefield, JobId, DebounceOptions } from
 import { JobPriority, parsePriority } from './utils/priority.js';
 import { computeFromInterval, computeFromRepeatAt } from './utils/nextRunAt.js';
 import { applyAllDateConstraints } from './utils/dateConstraints.js';
+import { parseDate } from './utils/parseDate.js';
 import type { BackoffContext } from './utils/backoff.js';
 
 const log = debug('agenda:job');
@@ -353,7 +353,7 @@ export class Job<DATA = unknown | void> {
 	schedule(time: string | Date): this {
 		const d = new Date(time);
 
-		let nextRunAt: Date | null = Number.isNaN(d.getTime()) ? date(time as string) : d;
+		let nextRunAt: Date | null = Number.isNaN(d.getTime()) ? parseDate(time as string) : d;
 
 		// Apply date constraints if any are set
 		if (this.attrs.startDate || this.attrs.endDate || this.attrs.skipDays) {
