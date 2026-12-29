@@ -345,7 +345,8 @@ export class MongoJobRepository implements JobRepository {
 
 		// Validate search is a string and escape regex metacharacters
 		if (search && typeof search === 'string' && search.length > 0) {
-			query.name = { $regex: escapeRegex(search), $options: 'i' };
+			// Use $and so the search does not overwrite the name/names filter on the same field
+			query.$and = [{ name: { $regex: escapeRegex(search), $options: 'i' } }];
 		}
 
 		if (data !== undefined) {

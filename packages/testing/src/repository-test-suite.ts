@@ -240,6 +240,54 @@ export function repositoryTestSuite(config: RepositoryTestConfig): void {
 				expect(result.total).toBe(3);
 			});
 
+			it('should combine name and search filters', async () => {
+				const matching = await repo.queryJobs({ name: 'job-a', search: 'job' });
+				expect(matching.total).toBe(2);
+				expect(matching.jobs.map(job => job.name)).toEqual(['job-a', 'job-a']);
+
+				const disjoint = await repo.queryJobs({ name: 'job-a', search: 'job-b' });
+				expect(disjoint.total).toBe(0);
+				expect(disjoint.jobs).toEqual([]);
+			});
+
+			it('should combine names and search filters', async () => {
+				await repo.saveJob({
+					name: 'job-c',
+					priority: 0,
+					nextRunAt: new Date(Date.now() + 60000),
+					type: 'normal',
+					data: {}
+				}, undefined);
+
+				const matching = await repo.queryJobs({ names: ['job-a', 'job-b'], search: 'job' });
+				expect(matching.total).toBe(3);
+				expect(matching.jobs.map(job => job.name).sort()).toEqual(['job-a', 'job-a', 'job-b']);
+
+				const narrowed = await repo.queryJobs({ names: ['job-a', 'job-b'], search: '-B' });
+				expect(narrowed.total).toBe(1);
+				expect(narrowed.jobs[0].name).toBe('job-b');
+			});
+
+			it('should treat wildcard and escape characters in search as literal text', async () => {
+				for (const name of ['sync_users', 'sync-users', '100%-done', 'back\\slash']) {
+					await repo.saveJob({
+						name,
+						priority: 0,
+						nextRunAt: new Date(Date.now() + 60000),
+						type: 'normal',
+						data: {}
+					}, undefined);
+				}
+
+				const search = async (text: string) =>
+					(await repo.queryJobs({ search: text })).jobs.map(job => job.name);
+
+				expect(await search('_')).toEqual(['sync_users']);
+				expect(await search('%')).toEqual(['100%-done']);
+				expect(await search('\\')).toEqual(['back\\slash']);
+				expect(await search('.*')).toEqual([]);
+			});
+
 			it('should support pagination with skip and limit', async () => {
 				const result = await repo.queryJobs({ skip: 1, limit: 1 });
 				expect(result.jobs.length).toBe(1);
