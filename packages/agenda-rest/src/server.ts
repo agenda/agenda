@@ -69,7 +69,8 @@ export function createServer(config: AgendaRestConfig): Koa {
 								'Content-Type': 'application/json',
 								...headers
 							},
-							body: body ? JSON.stringify(body) : undefined
+							// fetch() throws if a GET or HEAD request has a body
+							body: body && !/^(get|head)$/i.test(method) ? JSON.stringify(body) : undefined
 						});
 
 						// Handle callback if configured
