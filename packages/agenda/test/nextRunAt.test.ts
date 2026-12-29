@@ -58,8 +58,15 @@ describe('computeFromInterval - numeric millisecond repeatInterval', () => {
 });
 
 describe('computeFromRepeatAt - repeatTimezone', () => {
+	const originalTZ = process.env.TZ;
+
 	afterEach(() => {
 		vi.useRealTimers();
+		if (originalTZ === undefined) {
+			delete process.env.TZ;
+		} else {
+			process.env.TZ = originalTZ;
+		}
 	});
 
 	it('interprets repeatAt as wall-clock time in repeatTimezone, not server time', () => {
@@ -171,5 +178,49 @@ describe('computeFromRepeatAt - repeatTimezone', () => {
 			baseAttrs({ repeatAt: 'monday at 3:30pm', repeatTimezone: 'Asia/Tokyo' })
 		);
 		expect(result?.toISOString()).toBe('2026-01-05T06:30:00.000Z');
+	});
+
+	it('ignores a spring-forward gap on the server, not in repeatTimezone', () => {
+		// The server is in America/New_York, where 02:30 does not exist on
+		// 2027-03-14, but the job runs in Asia/Tokyo, where it does. The
+		// requested clock time must not be shifted by the server's gap.
+		process.env.TZ = 'America/New_York';
+		vi.useFakeTimers();
+		// 2027-03-13T15:15:00Z is 00:15 on Mar 14 in Tokyo.
+		vi.setSystemTime(new Date('2027-03-13T15:15:00.000Z'));
+
+		const result = computeFromRepeatAt(
+			baseAttrs({ repeatAt: '2:30am', repeatTimezone: 'Asia/Tokyo' })
+		);
+		// 02:30 in Tokyo is 17:30 UTC on Mar 13.
+		expect(result?.toISOString()).toBe('2027-03-13T17:30:00.000Z');
+	});
+
+	it('ignores a spring-forward gap on a London server for a Tokyo job', () => {
+		// Europe/London skips 01:00-02:00 on 2027-03-28; Asia/Tokyo does not.
+		process.env.TZ = 'Europe/London';
+		vi.useFakeTimers();
+		// 2027-03-27T15:15:00Z is 00:15 on Mar 28 in Tokyo.
+		vi.setSystemTime(new Date('2027-03-27T15:15:00.000Z'));
+
+		const result = computeFromRepeatAt(
+			baseAttrs({ repeatAt: '1:30am', repeatTimezone: 'Asia/Tokyo' })
+		);
+		// 01:30 in Tokyo is 16:30 UTC on Mar 27.
+		expect(result?.toISOString()).toBe('2027-03-27T16:30:00.000Z');
+	});
+
+	it('keeps tomorrow and weekday dates on the repeatTimezone calendar across a server gap', () => {
+		process.env.TZ = 'America/New_York';
+		vi.useFakeTimers();
+		// 2027-03-13T14:30:00Z is 23:30 on Saturday Mar 13 in Tokyo, so
+		// tomorrow / Sunday there is Mar 14, even though Mar 14 is the
+		// server's 23-hour spring-forward day.
+		vi.setSystemTime(new Date('2027-03-13T14:30:00.000Z'));
+
+		for (const repeatAt of ['tomorrow at 2:30am', 'sunday at 2:30am']) {
+			const result = computeFromRepeatAt(baseAttrs({ repeatAt, repeatTimezone: 'Asia/Tokyo' }));
+			expect(result?.toISOString()).toBe('2027-03-13T17:30:00.000Z');
+		}
 	});
 });
