@@ -4,7 +4,7 @@ import type { Agenda } from 'agenda';
 import type { FastifyInstance, FastifyPluginCallback, FastifyRequest, FastifyReply } from 'fastify';
 import { AgendashController } from '../AgendashController.js';
 import { cspHeader } from '../csp.js';
-import type { ApiQueryParams, CreateJobRequest, DeleteRequest, RequeueRequest, RetryRequest, PauseRequest, ResumeRequest } from '../types.js';
+import type { ApiQueryParams, CreateJobRequest, DeleteRequest, RequeueRequest, RetryRequest, PauseRequest, ResumeRequest, LogsQueryParams } from '../types.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -173,6 +173,33 @@ export function createFastifyPlugin(agenda: Agenda): FastifyPluginCallback {
 				try {
 					const fullDetails = request.query.fullDetails === 'true';
 					const result = await controller.getStats(fullDetails);
+					return reply.send(result);
+				} catch (error) {
+					return reply
+						.status(500)
+						.send({ error: error instanceof Error ? error.message : 'Unknown error' });
+				}
+			}
+		);
+
+		// Logs endpoint
+		instance.get<{ Querystring: Record<string, string | undefined> }>(
+			'/api/logs',
+			async (request: FastifyRequest<{ Querystring: Record<string, string | undefined> }>, reply: FastifyReply) => {
+				try {
+					const { query } = request;
+					const params: LogsQueryParams = {
+						jobId: query.jobId,
+						jobName: query.jobName,
+						level: query.level,
+						event: query.event,
+						from: query.from,
+						to: query.to,
+						limit: query.limit ? parseInt(query.limit, 10) : 50,
+						offset: query.offset ? parseInt(query.offset, 10) : 0,
+						sort: (query.sort as 'asc' | 'desc') || 'desc'
+					};
+					const result = await controller.getLogs(params);
 					return reply.send(result);
 				} catch (error) {
 					return reply
