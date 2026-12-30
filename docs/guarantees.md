@@ -171,6 +171,8 @@ connection.
 
 - When a handler throws (or calls `done(err)`), Agenda sets `failReason`, increments
   `failCount`, sets `failedAt` and emits `fail`.
+- A forked job also fails when its child process exits with a non-zero code or is killed by a
+  signal, for example by the operating system when it runs out of memory.
 - Without a `backoff` on the job definition, a failed one-time job is not run again; a
   failed recurring job runs again at its next scheduled time.
 - With a `backoff` (see [Automatic Retry with Backoff](../README.md#automatic-retry-with-backoff)),
