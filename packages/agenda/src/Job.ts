@@ -781,8 +781,9 @@ export class Job<DATA = unknown | void> {
 					);
 
 					let childError: unknown;
-					this.forkedChild.on('close', code => {
-						if (code) {
+					this.forkedChild.on('close', (code, signal) => {
+						// A child killed by a signal (e.g. by the OOM killer) has no exit code
+						if (code || signal) {
 							log(
 								'fork parameters: %O name=%s id=%s filePath=%s',
 								forkHelper,
@@ -790,9 +791,13 @@ export class Job<DATA = unknown | void> {
 								this.attrs._id,
 								this.agenda.definitions[this.attrs.name].filePath
 							);
-							const error = new Error(`child process exited with code: ${code}`);
+							const error = new Error(
+								signal
+									? `child process was killed by signal: ${signal}`
+									: `child process exited with code: ${code}`
+							);
 							log('fork child error: %s %O', error.message, childError || this.canceled);
-							reject(childError || this.canceled || error);
+							reject(signal ? error : childError || this.canceled || error);
 						} else {
 							resolve();
 						}
