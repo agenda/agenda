@@ -305,6 +305,12 @@ export class RedisJobRepository implements JobRepository {
 			const job = this.hashToJob(jobData);
 
 			// Apply filters
+			// The name is only part of the lookup above when there is no id
+			if (name) {
+				if (job.name !== name) continue;
+			} else if (names && names.length > 0 && !names.includes(job.name)) {
+				continue;
+			}
 			if (!includeDisabled && job.disabled) continue;
 			if (search && !job.name.toLowerCase().includes(search.toLowerCase())) continue;
 			if (data !== undefined) {
@@ -452,38 +458,7 @@ export class RedisJobRepository implements JobRepository {
 	}
 
 	async removeJobs(options: RemoveJobsOptions): Promise<number> {
-		let jobIds: string[] = [];
-
-		if (options.id) {
-			jobIds = [options.id.toString()];
-		} else if (options.ids && options.ids.length > 0) {
-			jobIds = options.ids.map((id: JobId | string) => id.toString());
-		} else if (options.name) {
-			jobIds = await this.redis.smembers(this.key(`jobs:by_name:${options.name}`));
-		} else if (options.names && options.names.length > 0) {
-			const sets = options.names.map((n: string) => this.key(`jobs:by_name:${n}`));
-			jobIds = await this.redis.sunion(...sets);
-		} else if (options.notNames && options.notNames.length > 0) {
-			const allIds = await this.redis.smembers(this.key('jobs:all'));
-			const excludeSets = options.notNames.map((n: string) => this.key(`jobs:by_name:${n}`));
-			const excludeIds = new Set(await this.redis.sunion(...excludeSets));
-			jobIds = allIds.filter((id: string) => !excludeIds.has(id));
-		} else if (options.data !== undefined) {
-			// No name/id filter — scan all jobs for data match
-			jobIds = await this.filterJobIdsByData(
-				await this.redis.smembers(this.key('jobs:all')),
-				options.data
-			);
-		} else {
-			// No criteria - don't delete anything
-			return 0;
-		}
-
-		// Apply data filter as a secondary filter when combined with name/id filters
-		if (options.data !== undefined && (options.name || options.names || options.notNames || options.id || options.ids)) {
-			jobIds = await this.filterJobIdsByData(jobIds, options.data);
-		}
-
+		const jobIds = await this.getJobIdsFromOptions(options);
 		if (jobIds.length === 0) {
 			return 0;
 		}
@@ -526,15 +501,46 @@ export class RedisJobRepository implements JobRepository {
 	}
 
 	/**
+	 * Filter job IDs by the name options, for jobs that were selected by ID
+	 */
+	private async filterJobIdsByName(
+		jobIds: string[],
+		{ name, names, notNames }: RemoveJobsOptions
+	): Promise<string[]> {
+		if (!name && !names?.length && !notNames?.length) {
+			return jobIds;
+		}
+
+		const matching: string[] = [];
+		for (const jobId of jobIds) {
+			const jobName = await this.redis.hget(this.key(`job:${jobId}`), 'name');
+			if (jobName === null) continue;
+
+			const matches = name
+				? jobName === name
+				: names?.length
+					? names.includes(jobName)
+					: !notNames!.includes(jobName);
+			if (matches) {
+				matching.push(jobId);
+			}
+		}
+		return matching;
+	}
+
+	/**
 	 * Get job IDs matching the given options
 	 */
 	private async getJobIdsFromOptions(options: RemoveJobsOptions): Promise<string[]> {
 		let jobIds: string[] = [];
 
 		if (options.id) {
-			jobIds = [options.id.toString()];
+			jobIds = await this.filterJobIdsByName([options.id.toString()], options);
 		} else if (options.ids && options.ids.length > 0) {
-			jobIds = options.ids.map((id: JobId | string) => id.toString());
+			jobIds = await this.filterJobIdsByName(
+				options.ids.map((id: JobId | string) => id.toString()),
+				options
+			);
 		} else if (options.name) {
 			jobIds = await this.redis.smembers(this.key(`jobs:by_name:${options.name}`));
 		} else if (options.names && options.names.length > 0) {
