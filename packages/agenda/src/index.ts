@@ -22,6 +22,7 @@ import { Job, JobWithId } from './Job.js';
 import { JobPriority, parsePriority } from './utils/priority.js';
 import { JobProcessor } from './JobProcessor.js';
 import { calculateProcessEvery } from './utils/processEvery.js';
+import { hasEmptyFilterList } from './utils/emptyFilterList.js';
 import { getCallerFilePath } from './utils/stack.js';
 const log = debug('agenda');
 
@@ -347,6 +348,9 @@ export class Agenda extends EventEmitter {
 	async cancel(options: RemoveJobsOptions): Promise<number> {
 		log('attempting to cancel all Agenda jobs', options);
 		await this.ready;
+		if (hasEmptyFilterList(options)) {
+			return 0;
+		}
 		try {
 			const amountOfRemovedJobs = await this.db.removeJobs(options);
 			log('%s jobs cancelled', amountOfRemovedJobs);
@@ -365,6 +369,9 @@ export class Agenda extends EventEmitter {
 	async disable(options: RemoveJobsOptions): Promise<number> {
 		log('attempting to disable Agenda jobs', options);
 		await this.ready;
+		if (hasEmptyFilterList(options)) {
+			return 0;
+		}
 		try {
 			const numDisabled = await this.db.disableJobs(options);
 			log('%s jobs disabled', numDisabled);
@@ -383,6 +390,9 @@ export class Agenda extends EventEmitter {
 	async enable(options: RemoveJobsOptions): Promise<number> {
 		log('attempting to enable Agenda jobs', options);
 		await this.ready;
+		if (hasEmptyFilterList(options)) {
+			return 0;
+		}
 		try {
 			const numEnabled = await this.db.enableJobs(options);
 			log('%s jobs enabled', numEnabled);
