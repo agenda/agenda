@@ -966,6 +966,57 @@ export function repositoryTestSuite(config: RepositoryTestConfig): void {
 			});
 		});
 
+		describe.skipIf(config.skip?.uniqueConstraints)('saveJob with unique()', () => {
+			const at = new Date('2026-01-01T12:00:00.000Z');
+
+			it.each([
+				['a nested path', { user: { id: 1 } }, { user: { id: 2 } }, { 'data.user.id': 1 }],
+				['an object', { user: { id: 1 } }, { user: { id: 2 } }, { 'data.user': { id: 1 } }],
+				['an array', { tags: ['a', 'b'] }, { tags: ['a'] }, { 'data.tags': ['a', 'b'] }],
+				['a date', { at }, { at: new Date(0) }, { 'data.at': at }],
+				['null', { ref: null }, { ref: 1 }, { 'data.ref': null }]
+			])('should match %s in the job data', async (_, data, otherData, unique) => {
+				const save = (jobData: unknown, jobUnique?: JobParameters['unique']) =>
+					repo.saveJob(
+						{
+							name: 'unique-data',
+							priority: 0,
+							nextRunAt: new Date(),
+							type: 'normal',
+							data: jobData,
+							unique: jobUnique
+						},
+						undefined
+					);
+
+				await save(otherData);
+				const first = await save(data, unique);
+				const second = await save(data, unique);
+
+				expect(second._id!.toString()).toBe(first._id!.toString());
+				expect((await repo.queryJobs({ name: 'unique-data' })).total).toBe(2);
+			});
+
+			it('should match a date field', async () => {
+				const save = () =>
+					repo.saveJob(
+						{
+							name: 'unique-date',
+							priority: 0,
+							nextRunAt: at,
+							type: 'normal',
+							data: {},
+							unique: { nextRunAt: at }
+						},
+						undefined
+					);
+
+				await save();
+				await save();
+				expect((await repo.queryJobs({ name: 'unique-date' })).total).toBe(1);
+			});
+		});
+
 		describe.skipIf(config.skip?.uniqueConstraints)('saveJob with unique() under concurrency', () => {
 			// Concurrent saves with the same unique values must not interleave their "find the
 			// matching job" and "insert or update it" steps: that inserted duplicates.
