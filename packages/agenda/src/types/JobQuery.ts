@@ -86,6 +86,13 @@ export interface JobsResult<DATA = unknown> {
 export function computeJobState(job: JobParameters, now: Date = new Date()): JobState {
 	const { lockedAt, lastFinishedAt, failedAt, nextRunAt, repeatInterval } = job;
 
+	// Paused: disabled jobs are counted and filtered as paused by the
+	// backends regardless of their timestamps, so report that state here too
+	// instead of scheduled/repeating/running.
+	if (job.disabled === true) {
+		return 'paused';
+	}
+
 	// Running: currently locked and processing
 	if (lockedAt) {
 		return 'running';
