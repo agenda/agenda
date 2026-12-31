@@ -769,7 +769,7 @@ export class Job<DATA = unknown | void> {
 				}
 				const { forkHelper } = this.agenda;
 
-				await new Promise<void>((resolve, reject) => {
+				const childRun = new Promise<void>((resolve, reject) => {
 					this.forkedChild = fork(
 						forkHelper.path,
 						[
@@ -810,6 +810,11 @@ export class Job<DATA = unknown | void> {
 						}
 					});
 				});
+				try {
+					await childRun;
+				} finally {
+					await this.loadForkedProgress();
+				}
 			} else {
 				await this.runJob();
 			}
@@ -948,6 +953,21 @@ export class Job<DATA = unknown | void> {
 					}
 				}
 			}
+		}
+	}
+
+	/**
+	 * A forked child process writes its progress to the database itself. Read it back, otherwise
+	 * the end write of this process would overwrite it with the progress from before the run.
+	 */
+	private async loadForkedProgress(): Promise<void> {
+		try {
+			const stored = await this.agenda.db.getJobById(this.attrs._id!.toString());
+			if (stored) {
+				this.attrs.progress = stored.progress;
+			}
+		} catch (error) {
+			log('[%s:%s] could not load the progress of the fork', this.attrs.name, this.attrs._id, error);
 		}
 	}
 
