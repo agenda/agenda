@@ -93,6 +93,21 @@ describe('Agenda Unit Tests', () => {
 			expect(newAgenda.attrs.processEvery).toBe(1000);
 		});
 
+		it.each([0, -1000, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 31, '1 month'])(
+			'throws for an invalid processEvery of %s',
+			value => {
+				expect(() => new Agenda({ backend, processEvery: value })).toThrow(/Invalid processEvery/);
+
+				const fromMethod = new Agenda({ backend });
+				expect(() => fromMethod.processEvery(value)).toThrow(/Invalid processEvery/);
+			}
+		);
+
+		it('falls back to the default processEvery for an unparseable string', () => {
+			const newAgenda = new Agenda({ backend, processEvery: '100ms' });
+			expect(newAgenda.attrs.processEvery).toBe(5000);
+		});
+
 		it('should set name', () => {
 			agenda.name('test-name');
 			expect(agenda.attrs.name).toBe('test-name');
