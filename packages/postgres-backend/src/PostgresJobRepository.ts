@@ -36,13 +36,24 @@ function escapeLikePattern(str: string): string {
 }
 
 /**
+ * A unique value as it is stored in the JSON data, e.g. a date as an ISO string.
+ */
+function toStoredValue(value: unknown): unknown {
+	return JSON.parse(JSON.stringify(value ?? null));
+}
+
+/**
  * Key for the advisory lock that serializes saves of jobs with the same name and unique values.
- * Values are compared the way the unique query compares them (data paths as text).
+ * Values are compared the way the unique query compares them (primitive data values as text).
  */
 function uniqueLockKey(tableName: string, name: string, unique: Record<string, unknown>): string {
 	const entries = Object.keys(unique)
 		.sort()
-		.map(key => [key, key.startsWith('data.') ? String(unique[key]) : unique[key]]);
+		.map(key => {
+			if (!key.startsWith('data.')) return [key, unique[key]];
+			const value = toStoredValue(unique[key]);
+			return [key, typeof value === 'object' ? value : String(value)];
+		});
 	return JSON.stringify([tableName, name, entries]);
 }
 
@@ -878,11 +889,19 @@ export class PostgresJobRepository implements JobRepository {
 
 		for (const [key, value] of Object.entries(unique)) {
 			if (key.startsWith('data.')) {
-				// Handle data sub-paths like 'data.userId'. The JSON path is a value,
-				// so it is bound as a parameter rather than interpolated into the SQL.
-				const dataPath = key.substring(5);
-				conditions.push(`data->>$${paramIndex++} = $${paramIndex++}`);
-				params.push(dataPath, String(value));
+				// Handle data sub-paths like 'data.userId' or 'data.user.id'. The JSON path is
+				// a value, so it is bound as a parameter rather than interpolated into the SQL.
+				const storedValue = toStoredValue(value);
+				params.push(key.substring(5).split('.'));
+				if (storedValue === null) {
+					conditions.push(`data #>> $${paramIndex++}::text[] IS NULL`);
+				} else if (typeof storedValue === 'object') {
+					conditions.push(`data #> $${paramIndex++}::text[] = $${paramIndex++}::jsonb`);
+					params.push(JSON.stringify(storedValue));
+				} else {
+					conditions.push(`data #>> $${paramIndex++}::text[] = $${paramIndex++}`);
+					params.push(String(storedValue));
+				}
 			} else {
 				// Direct column (snake_case conversion). The column name is an SQL
 				// identifier and cannot be parameterized, so it is validated against a

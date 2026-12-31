@@ -2,6 +2,7 @@ import debug from 'debug';
 import { Redis } from 'ioredis';
 import { createHash, randomUUID } from 'crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
 import { toJobId, computeJobState } from 'agenda';
 import type {
 	JobRepository,
@@ -69,6 +70,19 @@ function matchesContainment(stored: unknown, filter: unknown): boolean {
  */
 function matchesDataFilter(stored: unknown, filter: unknown): boolean {
 	return matchesContainment(stored, JSON.parse(JSON.stringify(filter)));
+}
+
+/**
+ * Read a nested value from the job data, e.g. `['user', 'id']` for the unique key `data.user.id`.
+ */
+function getDataValue(data: unknown, path: string[]): unknown {
+	return path.reduce<unknown>(
+		(value, key) =>
+			typeof value === 'object' && value !== null && Object.hasOwn(value, key)
+				? (value as Record<string, unknown>)[key]
+				: undefined,
+		data
+	);
 }
 
 /**
@@ -1165,9 +1179,13 @@ export class RedisJobRepository implements JobRepository {
 					let matches = true;
 					for (const [key, value] of Object.entries(unique)) {
 						if (key.startsWith('data.')) {
-							const dataPath = key.substring(5);
-							const data = JSON.parse(jobData.data || '{}');
-							if (data[dataPath] !== value) {
+							const storedValue = getDataValue(
+								JSON.parse(jobData.data || '{}'),
+								key.substring(5).split('.')
+							);
+							// Compare with the value as it is stored, e.g. a date as an ISO string
+							const uniqueValue = JSON.parse(JSON.stringify(value ?? null));
+							if (!isDeepStrictEqual(storedValue ?? null, uniqueValue)) {
 								matches = false;
 								break;
 							}
@@ -1178,7 +1196,8 @@ export class RedisJobRepository implements JobRepository {
 								type: 'type'
 							};
 							const field = fieldMap[key] || key;
-							if (jobData[field] !== String(value)) {
+							const fieldValue = value instanceof Date ? value.toISOString() : String(value);
+							if (jobData[field] !== fieldValue) {
 								matches = false;
 								break;
 							}

@@ -64,9 +64,9 @@ describe('PostgresJobRepository unique-constraint SQL injection', () => {
 		expect(select).toBeDefined();
 		// The payload must not appear in the SQL text...
 		expect(select!.sql).not.toContain('DROP TABLE');
-		expect(select!.sql).toContain('data->>$');
+		expect(select!.sql).toContain('data #>> $');
 		// ...it must travel as a bound parameter value.
-		expect(select!.params).toContain(maliciousPath);
+		expect(select!.params).toContainEqual([maliciousPath]);
 	});
 
 	it('rejects direct-column keys that are not known columns', async () => {
@@ -87,9 +87,9 @@ describe('PostgresJobRepository unique-constraint SQL injection', () => {
 
 		const select = calls.find(c => /^\s*SELECT \*/i.test(c.sql));
 		expect(select).toBeDefined();
-		expect(select!.sql).toContain('data->>$');
+		expect(select!.sql).toContain('data #>> $');
 		expect(select!.sql).toContain('"name" = $');
-		expect(select!.params).toContain('entityType');
+		expect(select!.params).toContainEqual(['entityType']);
 		expect(select!.params).toContain('products');
 	});
 });
