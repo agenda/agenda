@@ -257,6 +257,26 @@ export function agendaTestSuite(config: AgendaTestConfig): void {
 				expect(remaining).toEqual([1, 3]);
 			});
 
+			it('should not match any job with an empty ids or names list', async () => {
+				await agenda.now('empty-list-test', { userId: 1 });
+				await agenda.now('empty-list-test', { userId: 2 });
+
+				for (const options of [
+					{ name: 'empty-list-test', ids: [] },
+					{ data: { userId: 1 }, names: [] }
+				]) {
+					expect(await agenda.cancel(options)).toBe(0);
+					expect(await agenda.disable(options)).toBe(0);
+					expect(await agenda.enable(options)).toBe(0);
+				}
+
+				const result = await agenda.queryJobs({ name: 'empty-list-test', includeDisabled: false });
+				expect(result.total).toBe(2);
+
+				// `name` takes precedence over `names`, so the empty list is not used
+				expect(await agenda.cancel({ name: 'empty-list-test', names: [] })).toBe(2);
+			});
+
 			it('should cancel jobs matching data filter with nested objects', async () => {
 				await agenda.now('cancel-nested-test', { org: { id: 'abc' }, type: 'sync' });
 				await agenda.now('cancel-nested-test', { org: { id: 'def' }, type: 'sync' });

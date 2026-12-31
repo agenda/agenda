@@ -1317,6 +1317,8 @@ Options:
 - `notNames` — Exclude jobs matching these names
 - `data` — Match by job data (can be combined with `name` to narrow the filter)
 
+An empty `ids` or `names` list matches no job.
+
 ```js
 const numRemoved = await agenda.cancel({ name: 'printAnalyticsReport' });
 
