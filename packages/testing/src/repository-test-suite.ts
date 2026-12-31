@@ -452,6 +452,27 @@ export function repositoryTestSuite(config: RepositoryTestConfig): void {
 				expect(remaining.total).toBe(1);
 			});
 
+			it('should combine IDs with the name filters', async () => {
+				const save = (name: string) =>
+					repo.saveJob({ name, priority: 0, nextRunAt: new Date(), type: 'normal', data: {} }, undefined);
+				const jobA = await save('id-name-a');
+				const jobB = await save('id-name-b');
+				const ids = [jobA._id!.toString(), jobB._id!.toString()];
+				const idA = ids[0];
+
+				expect((await repo.queryJobs({ ids, name: 'id-name-a' })).total).toBe(1);
+				expect((await repo.queryJobs({ ids, names: ['id-name-a'] })).total).toBe(1);
+				expect((await repo.queryJobs({ id: idA, name: 'id-name-b' })).total).toBe(0);
+
+				expect(await repo.disableJobs({ ids, name: 'id-name-a' })).toBe(1);
+				expect(await repo.enableJobs({ id: idA, names: ['id-name-b'] })).toBe(0);
+				expect((await repo.queryJobs({ state: 'paused' })).jobs.map(job => job.name)).toEqual(['id-name-a']);
+
+				expect(await repo.removeJobs({ id: idA, name: 'id-name-b' })).toBe(0);
+				expect(await repo.removeJobs({ ids, notNames: ['id-name-b'] })).toBe(1);
+				expect((await repo.queryJobs()).jobs.map(job => job.name)).toEqual(['id-name-b']);
+			});
+
 			it('should return 0 when no jobs match', async () => {
 				const removed = await repo.removeJobs({ name: 'non-existent' });
 				expect(removed).toBe(0);
