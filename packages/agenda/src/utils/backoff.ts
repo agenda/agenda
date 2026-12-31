@@ -53,6 +53,30 @@ export interface LinearBackoffOptions extends BackoffOptions {
 }
 
 /**
+ * Reject option values that would otherwise produce a negative or NaN retry
+ * delay (scheduling the retry in the past, or at an invalid date) or, for a
+ * NaN `maxRetries`, retry forever. Throwing when the strategy is created
+ * surfaces the misconfiguration at definition time instead of on failure.
+ */
+function validateBackoffOptions(options: Required<BackoffOptions>): void {
+	const { delay, maxDelay, maxRetries, jitter } = options;
+	if (!Number.isFinite(delay) || delay < 0) {
+		throw new RangeError(`backoff delay must be a finite number >= 0, got ${delay}`);
+	}
+	if (Number.isNaN(maxDelay) || maxDelay < 0) {
+		throw new RangeError(`backoff maxDelay must be a number >= 0, got ${maxDelay}`);
+	}
+	if (maxRetries !== Infinity && (!Number.isInteger(maxRetries) || maxRetries < 0)) {
+		throw new RangeError(
+			`backoff maxRetries must be an integer >= 0 or Infinity, got ${maxRetries}`
+		);
+	}
+	if (!Number.isFinite(jitter) || jitter < 0 || jitter > 1) {
+		throw new RangeError(`backoff jitter must be a finite number between 0 and 1, got ${jitter}`);
+	}
+}
+
+/**
  * Apply jitter to a delay value
  * @param delay - Base delay in milliseconds (already capped to maxDelay)
  * @param jitter - Jitter factor (0-1), where 0 means no jitter and 1 means up to ±100%
@@ -86,6 +110,7 @@ function applyJitter(delay: number, jitter: number, maxDelay: number): number {
  */
 export function constant(options: BackoffOptions = {}): BackoffStrategy {
 	const { delay = 1000, maxDelay = Infinity, maxRetries = 3, jitter = 0 } = options;
+	validateBackoffOptions({ delay, maxDelay, maxRetries, jitter });
 
 	return (context: BackoffContext): number | null => {
 		if (context.attempt > maxRetries) {
@@ -115,12 +140,17 @@ export function linear(options: LinearBackoffOptions = {}): BackoffStrategy {
 		maxRetries = 3,
 		jitter = 0
 	} = options;
+	validateBackoffOptions({ delay, maxDelay, maxRetries, jitter });
+	if (!Number.isFinite(increment)) {
+		throw new RangeError(`backoff increment must be a finite number, got ${increment}`);
+	}
 
 	return (context: BackoffContext): number | null => {
 		if (context.attempt > maxRetries) {
 			return null;
 		}
-		const baseDelay = delay + increment * (context.attempt - 1);
+		// A negative increment may shrink the delay, but never below zero.
+		const baseDelay = Math.max(0, delay + increment * (context.attempt - 1));
 		const cappedDelay = Math.min(baseDelay, maxDelay);
 		return applyJitter(cappedDelay, jitter, maxDelay);
 	};
@@ -144,6 +174,10 @@ export function linear(options: LinearBackoffOptions = {}): BackoffStrategy {
  */
 export function exponential(options: ExponentialBackoffOptions = {}): BackoffStrategy {
 	const { delay = 1000, factor = 2, maxDelay = Infinity, maxRetries = 3, jitter = 0 } = options;
+	validateBackoffOptions({ delay, maxDelay, maxRetries, jitter });
+	if (!Number.isFinite(factor) || factor < 0) {
+		throw new RangeError(`backoff factor must be a finite number >= 0, got ${factor}`);
+	}
 
 	return (context: BackoffContext): number | null => {
 		if (context.attempt > maxRetries) {
