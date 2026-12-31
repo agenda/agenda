@@ -1968,6 +1968,34 @@ export function agendaTestSuite(config: AgendaTestConfig): void {
 					await agendaFork.stop();
 				});
 
+				it.each([
+					['succeeds', { progress: 50 }],
+					['fails', { progress: 50, failIt: 'error' }]
+				])('should keep the progress of a forked job that %s', async (_, data) => {
+					const agendaFork = new Agenda({
+						backend,
+						forkHelper: config.forkHelper
+					});
+					await agendaFork.ready;
+
+					const job = agendaFork.create('some job', data);
+					job.forkMode(true);
+					job.schedule('now');
+					await job.save();
+
+					someJobDefinition(agendaFork);
+
+					const completed = waitForEvent(agendaFork, 'complete:some job', 10000);
+					await agendaFork.start();
+					await completed;
+
+					const jobDataFinished = await backend.repository.getJobById(job.attrs._id!);
+					expect(jobDataFinished?.lastFinishedAt).toBeDefined();
+					expect(jobDataFinished?.progress).toBe(50);
+
+					await agendaFork.stop();
+				});
+
 				it('should handle process exit in fork mode', async () => {
 					const agendaFork = new Agenda({
 						backend,
