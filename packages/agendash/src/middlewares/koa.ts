@@ -11,7 +11,8 @@ import type {
 	RequeueRequest,
 	RetryRequest,
 	PauseRequest,
-	ResumeRequest
+	ResumeRequest,
+	LogsQueryParams
 } from '../types.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -160,6 +161,28 @@ export async function createKoaMiddlewareAsync(agenda: Agenda): Promise<Middlewa
 		try {
 			const fullDetails = ctx.query.fullDetails === 'true';
 			ctx.body = await controller.getStats(fullDetails);
+		} catch (error) {
+			ctx.status = 500;
+			ctx.body = { error: error instanceof Error ? error.message : 'Unknown error' };
+		}
+	});
+
+	// Logs endpoint
+	router.get('/api/logs', async ctx => {
+		const query = ctx.query as Record<string, string | undefined>;
+		try {
+			const params: LogsQueryParams = {
+				jobId: query.jobId,
+				jobName: query.jobName,
+				level: query.level,
+				event: query.event,
+				from: query.from,
+				to: query.to,
+				limit: query.limit ? parseInt(query.limit, 10) : 50,
+				offset: query.offset ? parseInt(query.offset, 10) : 0,
+				sort: (query.sort as 'asc' | 'desc') || 'desc'
+			};
+			ctx.body = await controller.getLogs(params);
 		} catch (error) {
 			ctx.status = 500;
 			ctx.body = { error: error instanceof Error ? error.message : 'Unknown error' };

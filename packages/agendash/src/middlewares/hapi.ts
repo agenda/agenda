@@ -4,7 +4,7 @@ import type { Agenda } from 'agenda';
 import type { Server, Plugin, Request, ResponseToolkit } from '@hapi/hapi';
 import { AgendashController } from '../AgendashController.js';
 import { cspHeader } from '../csp.js';
-import type { ApiQueryParams, CreateJobRequest, DeleteRequest, RequeueRequest, RetryRequest, PauseRequest, ResumeRequest } from '../types.js';
+import type { ApiQueryParams, CreateJobRequest, DeleteRequest, RequeueRequest, RetryRequest, PauseRequest, ResumeRequest, LogsQueryParams } from '../types.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -226,6 +226,36 @@ export function createHapiPlugin(agenda: Agenda): Plugin<AgendashHapiOptions> {
 					try {
 						const fullDetails = (request.query as { fullDetails?: string }).fullDetails === 'true';
 						return await controller.getStats(fullDetails);
+					} catch (error) {
+						return h
+							.response({ error: error instanceof Error ? error.message : 'Unknown error' })
+							.code(500);
+					}
+				},
+				options: {
+					auth: authConfig
+				}
+			});
+
+			// Logs endpoint
+			server.route({
+				method: 'GET',
+				path: '/api/logs',
+				handler: async (request: Request, h: ResponseToolkit) => {
+					try {
+						const query = request.query as Record<string, string | undefined>;
+						const params: LogsQueryParams = {
+							jobId: query.jobId,
+							jobName: query.jobName,
+							level: query.level,
+							event: query.event,
+							from: query.from,
+							to: query.to,
+							limit: query.limit ? parseInt(query.limit, 10) : 50,
+							offset: query.offset ? parseInt(query.offset, 10) : 0,
+							sort: (query.sort as 'asc' | 'desc') || 'desc'
+						};
+						return await controller.getLogs(params);
 					} catch (error) {
 						return h
 							.response({ error: error instanceof Error ? error.message : 'Unknown error' })
