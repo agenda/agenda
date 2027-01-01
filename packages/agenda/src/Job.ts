@@ -989,4 +989,6 @@ export class Job<DATA = unknown | void> {
 	}
 }
 
-export type JobWithId = Job & { attrs: JobParameters & { _id: JobId } };
+export type JobWithId<DATA = unknown | void> = Job<DATA> & {
+	attrs: JobParameters<DATA> & { _id: JobId };
+};

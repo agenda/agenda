@@ -1566,6 +1566,36 @@ export function agendaTestSuite(config: AgendaTestConfig): void {
 		});
 
 		describe('error handling', () => {
+			it('should emit typed job data on a failure event', async () => {
+				interface FailureJobData {
+					customValue: string;
+				}
+
+				let receivedData: FailureJobData | undefined;
+				let receivedError: Error | undefined;
+
+				agenda.define<FailureJobData>('typed-failure-event-test', async () => {
+					throw new Error('Test failure');
+				});
+
+				agenda.on(
+					'fail:typed-failure-event-test',
+					(error: Error, job: Job<FailureJobData>) => {
+						receivedData = job.attrs.data;
+						receivedError = error;
+					}
+				);
+
+				await agenda.start();
+				await runJobAndWait(agenda, 'typed-failure-event-test', 'complete:typed-failure-event-test', {
+					customValue: 'test'
+				});
+
+				expect(receivedData).toEqual({ customValue: 'test' });
+				expect(receivedError).toBeInstanceOf(Error);
+				expect(receivedError?.message).toBe('Test failure');
+			});
+
 			it('should emit error event when job throws', async () => {
 				let errorEmitted = false;
 				let errorJob: Job | undefined;
