@@ -71,7 +71,7 @@ export class PostgresJobLogger implements JobLogger {
 	private pool!: Pool;
 	private readonly tableName: string;
 	private readonly ensureSchema: boolean;
-	private initialized = false;
+	private schemaPromise?: Promise<void>;
 
 	constructor(options?: { pool?: Pool; tableName?: string; ensureSchema?: boolean } | string) {
 		if (typeof options === 'string') {
@@ -98,9 +98,17 @@ export class PostgresJobLogger implements JobLogger {
 	}
 
 	private async ensureInitialized(): Promise<void> {
-		if (this.initialized || !this.pool || !this.ensureSchema) return;
-		this.initialized = true;
+		if (!this.pool || !this.ensureSchema) return;
+		if (!this.schemaPromise) {
+			this.schemaPromise = this.createSchema().catch(err => {
+				this.schemaPromise = undefined;
+				throw err;
+			});
+		}
+		return this.schemaPromise;
+	}
 
+	private async createSchema(): Promise<void> {
 		log('creating schema for %s table', this.tableName);
 		const client = await this.pool.connect();
 		try {
@@ -162,6 +170,7 @@ export class PostgresJobLogger implements JobLogger {
 		`;
 		const countQuery = `SELECT COUNT(*)::int as total FROM "${this.tableName}" ${where}`;
 
+		await this.schemaPromise;
 		const [entriesResult, countResult] = await Promise.all([
 			this.pool.query(entriesQuery, [...params, limit, offset]),
 			this.pool.query(countQuery, params)
@@ -193,6 +202,7 @@ export class PostgresJobLogger implements JobLogger {
 		}
 
 		const { where, params } = this.buildWhere(query);
+		await this.schemaPromise;
 		const result = await this.pool.query(
 			`DELETE FROM "${this.tableName}" ${where}`,
 			params

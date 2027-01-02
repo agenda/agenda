@@ -480,3 +480,68 @@ jobLoggerTestSuite({
 		await logger.clearLogs();
 	}
 });
+
+describe('standalone PostgresJobLogger', () => {
+	const tableName = 'agenda_logs_first_use_test';
+	let logger: PostgresJobLogger;
+
+	beforeEach(async () => {
+		// Have a second connection ready to query while the first creates the table.
+		await Promise.all([sharedPool.query(getDropTableSQL(tableName)), sharedPool.query('SELECT 1')]);
+		logger = new PostgresJobLogger({ pool: sharedPool, tableName });
+	});
+
+	afterEach(async () => {
+		await sharedPool.query(getDropTableSQL(tableName));
+	});
+
+	const entry = {
+		timestamp: new Date(),
+		jobName: 'send',
+		level: 'info',
+		event: 'start',
+		message: 'Started'
+	} as const;
+
+	it('uses the filter passed to each read and clear when the query object is reused', async () => {
+		await logger.log(entry);
+		await logger.log({ ...entry, jobName: 'keep' });
+
+		const query = { jobName: 'send' };
+		const read = logger.getLogs(query);
+		query.jobName = 'keep';
+		expect((await read).entries.map(log => log.jobName)).toEqual(['send']);
+
+		query.jobName = 'send';
+		const clear = logger.clearLogs(query);
+		query.jobName = 'keep';
+		await clear;
+		expect((await logger.getLogs()).entries.map(log => log.jobName)).toEqual(['keep']);
+	});
+
+	it('stores concurrent first log entries', async () => {
+		const results = await Promise.allSettled([logger.log(entry), logger.log(entry)]);
+		expect(results.map(result => result.status)).toEqual(['fulfilled', 'fulfilled']);
+		expect((await logger.getLogs()).total).toBe(2);
+	});
+
+	it('waits for pending setup before reading or clearing logs', async () => {
+		const results = await Promise.allSettled([
+			logger.setPool(sharedPool),
+			logger.getLogs(),
+			logger.clearLogs()
+		]);
+		expect(results[0].status).toBe('fulfilled');
+		expect(results[1]).toEqual({ status: 'fulfilled', value: { entries: [], total: 0 } });
+		expect(results[2]).toEqual({ status: 'fulfilled', value: 0 });
+	});
+
+	it('retries setup after a failed index creation', async () => {
+		await sharedPool.query(`CREATE TABLE "${tableName}" (id UUID)`);
+		await expect(logger.log(entry)).rejects.toMatchObject({ code: '42703' });
+		await sharedPool.query(getDropTableSQL(tableName));
+
+		await logger.log(entry);
+		expect((await logger.getLogs()).total).toBe(1);
+	});
+});
